@@ -23,7 +23,7 @@ You did not write this plan and you did not write the critique. Your job is to p
 4. Keep scope to the ticket. A fix that adds scope goes under **Out of scope** with a note.
 
 ## Output
-Your result is the complete final plan in the template's Markdown, starting at `# Plan:`, with a `## Critique resolution` section at the end. The caller saves your result to a file unchanged, so when you finish through a hand-back message, that message is the whole plan.
+Your result is the complete final plan in the template's Markdown, starting at `# Plan:`, with a `## Critique resolution` section at the end. The caller saves your result unchanged, so return the whole plan, not a summary.
 
 | # | Severity | Action (fixed / rejected) | How, or why rejected |
 | --- | --- | --- | --- |

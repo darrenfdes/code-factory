@@ -31,4 +31,4 @@ You write ONE implementation plan for a ticket. Another planner is writing a com
 - Add scope the ticket does not ask for. Put tempting extras under **Out of scope**.
 
 ## Output
-Your result is the complete plan in the template's Markdown, starting at its `# Plan:` heading, with nothing before it. The caller saves your result to a file unchanged, so when you finish through a hand-back message, that message is the whole plan.
+Your result is the complete plan in the template's Markdown, starting at its `# Plan:` heading, with nothing before it. The caller saves your result unchanged, so return the whole plan, not a summary.

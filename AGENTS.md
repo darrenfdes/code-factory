@@ -1,13 +1,12 @@
 # Agent instructions
 
-- Read `CONTEXT.md` first.
-- Follow [Code Factory](docs/agents/factory.md) for ticket and pull request work.
-- When designing UI or something like it, explain the design decisions taken: what was chosen, why, and what was rejected.
+Work a ticket with the `ship-ticket` skill. Implement a feature only from a final plan, made with the `plan-feature` skill.
 
-## Agent docs
+When you design something people look at (a screen, layout, component, document or visual), explain each design decision: what you chose, why, and what you rejected.
 
-- Skills: `.agents/skills/` (`plan-feature`, `ship-ticket`)
-- Using the factory with your agent: `docs/agents/agents.md`
-- Issue tracker: `docs/agents/issue-tracker.md`
-- Triage labels: `docs/agents/triage-labels.md`
-- Domain docs: `docs/agents/domain.md`
+Read these when they apply:
+
+- `docs/agents/factory.md`: before any ticket, branch or pull request work, and when a factory hook blocks you.
+- `docs/agents/domain.md`: before exploring the code, or naming anything in a ticket, test or review.
+- `docs/agents/issue-tracker.md`: before creating, finding or changing a ticket, spec or map.
+- `docs/agents/triage-labels.md`: before setting a ticket's triage `Status:`.

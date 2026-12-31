@@ -1,32 +1,32 @@
 ---
 name: plan-feature
-description: Plan a feature before implementing it. Two fresh, independent plans, converged into one, attacked by an adversarial critic, fixed by a fresh agent, with executable success metrics. Use before implementing any feature or ticket, or when asked to plan one. /ship-ticket runs it as its planning step.
+description: Plan a feature as an adversarially reviewed plan with executable success metrics. Use before implementing any feature or ticket, or when asked to plan one.
 ---
 
 # Plan a feature
 
-Never implement a feature without a final plan from this skill. The argument is a ticket path (`.scratch/<effort>/issues/NN-slug.md`).
+The argument is a ticket path (`.scratch/<effort>/issues/<NN>-<slug>.md`). With no ticket, use `.scratch/<feature-slug>/plans/01/` and skip the ticket status changes.
 
 Everything goes in `.scratch/<effort>/plans/<NN>/`:
 
 | File | Written by |
 | --- | --- |
-| `plan-a.md`, `plan-b.md` | two `planner` subagents, in parallel |
+| `plan-a.md`, `plan-b.md` | two `planner` runs |
 | `plan-converged.md` | you |
-| `critique.md` | `plan-critic` subagent |
-| `plan.md` | `plan-fixer` subagent. **The final plan; implementation follows it.** |
+| `critique.md` | `plan-critic` |
+| `plan.md` | `plan-fixer`. **The final plan; implementation follows it.** |
 | `success.sh`, `success-baseline.txt` | you, from `plan.md` |
 | metric helper scripts, `helpers-validation.txt` | you, from `plan.md`, when a metric needs a helper |
 
 Templates: [plan-template.md](plan-template.md), [success-template.sh](success-template.sh).
 
-**Running a role.** `planner`, `plan-critic` and `plan-fixer` are roles in `code-factory/roles/`. Run each as a subagent with a fresh context. If your agent has no subagents, run each in a separate new session; see `docs/agents/agents.md`. Never play a role yourself in this conversation: the independence is the point.
+`planner`, `plan-critic` and `plan-fixer` are roles: run each in a fresh context, as `docs/agents/factory.md` describes under "Skills and roles". Their independence from you and from each other is what makes this work.
 
-**Saving a role's output.** The planner, critic and fixer are read-only, so you write their files. Each one's result is its whole document: the plan starts at `# Plan:`, and the critique ends at its `Verdict:` line. That result may arrive as a final message or as a hand-back message; either way, write it to the file unchanged. When a result is a summary or is cut off (no `# Plan:` heading, no `Verdict:` line), ask that same subagent or session for the whole document, and save the reply. If it can no longer be reached, run the role again.
+**Saving a role's output.** These roles are read-only, so you write their files, unchanged. A complete plan starts at `# Plan:`; a complete critique ends at its `Verdict:` line. If a result is summarised or cut off, ask the same subagent or session for the whole document, or run the role again if you cannot reach it.
 
-## 1. Two fresh plans (parallel)
+## 1. Two fresh plans
 
-Launch two `planner` subagents, in parallel if your agent can, so neither sees the other. Each gets the ticket path, the template path, and its lens:
+Run `planner` twice. Each run gets the ticket path, the template path, and its lens:
 
 - **Plan A, lens "minimal":** the simplest design that fully meets every acceptance criterion. Fewest moving parts, smallest surface, no speculative generality.
 - **Plan B, lens "robust":** design for failure modes, edge input, and testability first. Clear seams, and fit with the decided tickets and the work that will build on this.
@@ -46,13 +46,15 @@ Success metrics: take the union, drop duplicates, and keep the stronger version 
 
 ## 3. Adversarial critique
 
-Launch a `plan-critic` subagent with the ticket and `plan-converged.md`. Save its document as `critique.md`.
+Run `plan-critic` with the ticket and `plan-converged.md`. Save its document as `critique.md`.
 
-## 4. Fix (fresh agent)
+## 4. Fix
 
-Launch a **new** `plan-fixer` subagent with the ticket, `plan-converged.md` and `critique.md`. Save its document as `plan.md`.
+Run `plan-fixer` with the ticket, `plan-converged.md` and `critique.md`. Save its document as `plan.md`.
 
-If `plan.md`'s critique-resolution table rejects a **blocker**, read its reason. If you are not convinced, run one more critic → fixer round on `plan.md`. After that round, hand back to the human: set the ticket to `Status: ready-for-human` and give the reason in `## Progress`.
+If `plan.md`'s critique-resolution table rejects a **blocker**, read its reason. If you are not convinced, run one more critic → fixer round on `plan.md`. If you are still not convinced, hand back to the human: set the ticket to `Status: ready-for-human` and give the reason in `## Progress`.
+
+Done when every critique issue is fixed, or rejected for a reason you accept.
 
 ## 5. Make the metrics executable
 
@@ -67,13 +69,8 @@ If `plan.md`'s critique-resolution table rejects a **blocker**, read its reason.
    - A metric that fails for another reason than planned is failing on the wrong thing: fix the metric, or correct the expected reason in both files when the actual reason is the genuine missing input.
 
    Rerun until it exits 0.
-4. The plan must have a **Boundaries** section with at least B1 (`tests-not-weakened`) and B2 (`paths-within`) as metrics. Without boundaries, "make the metrics pass" invites deleting or loosening tests.
-5. Prefer metrics that check against an outside source of truth (for example git on a fixture repo) over expected values the agent writes itself.
+4. Check that B1 (`tests-not-weakened`) and B2 (`paths-within`) are among the metrics. Without them, "make the metrics pass" invites loosening tests.
 
 ## 6. Commit the plan
 
 Commit the whole `plans/<NN>/` directory as `Plan <effort> #NN`, then push. This commit freezes the metrics and their helpers. Changing `success.sh` or a helper later needs a justification in the PR body, and the scope reviewer checks for it.
-
-## Outside the factory
-
-In a session you are driving, run the same steps. Skip the ticket status changes if there is no ticket; write the plan under `.scratch/<feature-slug>/plans/01/`.

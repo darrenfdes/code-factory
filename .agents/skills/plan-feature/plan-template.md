@@ -13,7 +13,7 @@ Lens: <draft plans only: the lens this plan was written through>
 
 ## Design decisions
 
-<for UI or similar design (see `docs/agents/factory.md`): each decision on layout, hierarchy, type, colour, spacing, interaction and states that applies, with why and what was rejected. Otherwise "None">
+<for anything people look at: each decision on layout, hierarchy, type, colour, spacing, interaction and states that applies, with why and what was rejected. Otherwise "None">
 
 ## Slices
 

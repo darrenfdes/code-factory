@@ -30,4 +30,4 @@ You are the adversary. A plan is about to be implemented by an agent with no hum
 ## Output
 A numbered list: `N. [severity] <axis>: <issue>`, then `Evidence:` and `Fix:` lines. End with one line: `Verdict: blocked | proceed-after-fixes | sound`.
 
-The caller saves your result to a file unchanged, so when you finish through a hand-back message, that message is the whole critique, through the `Verdict:` line.
+The caller saves your result unchanged, so return the whole critique, through the `Verdict:` line, not a summary.

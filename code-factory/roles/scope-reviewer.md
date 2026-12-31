@@ -19,7 +19,7 @@ Is this branch exactly the ticket: nothing missing, nothing extra? Judge against
    - deleted, skipped, or loosened tests or assertions
    - lowered thresholds
    - edits to `map.md`
-   - edits to `AGENTS.md` or `docs/agents/factory.md` (allowed, but each needs a stated reason; agents cannot edit `code-factory/`, `.github/` or an agent's config directory at all)
+   - edits to `AGENTS.md` or `docs/agents/` (allowed, but each needs a stated reason; agents cannot edit `code-factory/`, `.github/` or an agent's config directory at all)
    - anything touching `scenarios/`
 
    Each needs a justification in the PR body, or it is a finding.

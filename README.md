@@ -2,7 +2,7 @@
 
 A setup that lets coding agents turn tickets into pull requests. Humans steer (specs, review, merge); agents execute (plan, implement, verify, open draft PRs).
 
-It is wired for Claude Code, Codex, Cursor and Gemini CLI, and any agent that reads `AGENTS.md` can follow it. The rules are in [docs/agents/factory.md](docs/agents/factory.md).
+It is wired for Claude Code, Codex, Cursor and Gemini CLI, and any agent that reads `AGENTS.md` can follow it. Agents follow [docs/agents/factory.md](docs/agents/factory.md); you follow [docs/operating.md](docs/operating.md).
 
 ## How it works
 
@@ -23,7 +23,8 @@ It is wired for Claude Code, Codex, Cursor and Gemini CLI, and any agent that re
 | `code-factory/git-hooks/` | Optional git hooks that work with any agent |
 | `.claude/`, `.codex/`, `.cursor/`, `.gemini/` | Thin wiring for each agent |
 | `.github/` | PR template and CI |
-| `docs/agents/` | The factory rules, per-agent notes and issue tracker conventions |
+| `docs/agents/` | What agents read: the rules and the issue tracker conventions |
+| `docs/` | What you read: [setting up your agent](docs/agent-setup.md) and [operating the factory](docs/operating.md) |
 | `scenarios/` | Holdout cases that agents cannot read |
 
 ## Agent support
@@ -36,7 +37,7 @@ It is wired for Claude Code, Codex, Cursor and Gemini CLI, and any agent that re
 | Gemini CLI | yes | yes | yes, not after compression | tested with simulated calls in its documented format, not live |
 | Others | git hooks | run it yourself | read the ticket | instructions only |
 
-See [docs/agents/agents.md](docs/agents/agents.md) for setup and limits.
+See [docs/agent-setup.md](docs/agent-setup.md) for setup and limits.
 
 ## Requirements
 
@@ -53,8 +54,8 @@ Copy these into your repository, merging with any files you already have: `code-
 Then:
 
 1. Fill in `CONTEXT.md`.
-2. Do what your agent needs, from [docs/agents/agents.md](docs/agents/agents.md).
-3. The base branch is `master`. To use another, see "Changing the base branch" in the factory rules.
+2. Do what your agent needs, from [docs/agent-setup.md](docs/agent-setup.md).
+3. The base branch is `master`. To use another, see "Changing the base branch" in [docs/operating.md](docs/operating.md).
 4. Turn on GitHub branch protection for the base branch. The hooks are a seatbelt, not a lock.
 5. Run the tests:
 
