@@ -2,7 +2,7 @@
 
 One file per ticket the factory ships, written at step 7 of `/ship-ticket` once the first draft PR exists: `.scratch/code-factory/metrics/<effort>-<NN>.md`. Separate files keep parallel PRs from conflicting on a shared table.
 
-Review the rollup weekly. A repeated failure becomes a `CLAUDE.md` lesson or a `verify` check.
+Review the rollup weekly. A repeated failure becomes a rule in `AGENTS.md` or a check in `verify`.
 
 ## File shape
 

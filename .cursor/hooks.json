@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "code-factory/hooks/adapt.sh cursor guard",
+        "failClosed": true
+      }
+    ],
+    "stop": [
+      {
+        "command": "code-factory/hooks/adapt.sh cursor verify",
+        "timeout": 300
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "code-factory/hooks/adapt.sh cursor context"
+      }
+    ]
+  }
+}

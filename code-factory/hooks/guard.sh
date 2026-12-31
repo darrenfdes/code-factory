@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# PreToolUse guard for factory agents. Exit 2 blocks the tool call and shows
-# the reason to the agent. Policy lives in docs/agents/factory.md.
+# Before-tool guard for factory agents, for any coding agent whose hooks send
+# the tool call as JSON on stdin. Exit 2 blocks the call; the reason is on stderr. Policy lives in docs/agents/factory.md.
 #
 # Applies only to agent sessions (see is_agent in factory-lib.sh). Agents may
 # open draft PRs against BASE_BRANCH (or an earlier slice's agent/* branch when
@@ -16,32 +16,42 @@ block() {
 input=$(cat)
 have_jq=0; command -v jq >/dev/null 2>&1 && have_jq=1
 if [ "$have_jq" = 1 ]; then
-  cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+  cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
 else
   cwd=$(json_str "$input" cwd)
 fi
+cwd="${cwd:-$PWD}"
 
 is_agent "$cwd" || exit 0
 
-# Fail closed: without jq the tool call cannot be inspected.
+# Fail closed: without jq, or with a payload it cannot read, the tool call
+# cannot be inspected.
 [ "$have_jq" = 1 ] || block "jq is required by the guard; install it"
+call=$(printf '%s' "$input" | jq -ce -f "${0%/*}/tool-call.jq" 2>/dev/null) \
+  || block "the tool call could not be read"
 
-tool=$(printf '%s' "$input" | jq -r '.tool_name // empty')
 repo_init "$cwd"
-protect_msg="agents may not modify the factory (.claude/, .github/, .ignore) or weaken its gates (existing lint/format/test configs, a committed success.sh)"
+protect_msg="agents may not modify the factory (code-factory/, .github/, .ignore, agent config directories) or weaken its gates (existing lint/format/test configs, a committed success.sh)"
 
-if [ "$tool" != "Bash" ]; then
-  paths=$(printf '%s' "$input" | jq -r '[.tool_input.file_path, .tool_input.notebook_path, .tool_input.path, .tool_input.pattern] | map(select(type == "string")) | join(" ")')
-  [[ "$paths" == *scenarios/cases* ]] && block "scenarios/cases is a holdout"
-  case "$tool" in
-    Edit|Write|MultiEdit|NotebookEdit)
-      f=$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')
-      [ -n "$f" ] && is_protected "$f" && block "$protect_msg: $f" ;;
-  esac
+# tool-call.jq turns every agent's payload into one shape:
+#   {kind: "shell", command, dir} | {kind: "read" | "write", paths: [...]}
+kind=$(printf '%s' "$call" | jq -r .kind)
+if [ "$kind" != shell ]; then
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [[ "$f" == *scenarios/cases* ]] && block "scenarios/cases is a holdout"
+    [ "$kind" = write ] && is_protected "$f" && block "$protect_msg: $f"
+  done < <(printf '%s' "$call" | jq -r '.paths[]')
   exit 0
 fi
 
-cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty')
+cmd=$(printf '%s' "$call" | jq -r .command)
+# A shell tool that takes its own directory runs there, not in the session's.
+dir=$(printf '%s' "$call" | jq -r .dir)
+if [ -n "$dir" ]; then
+  case "$dir" in /*) ;; *) dir="$cwd/$dir" ;; esac
+  [ -d "$dir" ] && { cwd=$dir; repo_init "$cwd"; }
+fi
 
 # --- Checks on what each command runs --------------------------------------
 # The command is lexed (shell_lex in factory-lib.sh) so that writes and pushes

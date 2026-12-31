@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for boundaries.sh and success-template.sh.
-# Run: .claude/skills/plan-feature/test/run.sh
+# Run: .agents/skills/plan-feature/test/run.sh
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"
 B="$D/boundaries.sh"
@@ -78,7 +78,7 @@ mk() {
 }
 succ() { (cd "$r" && FACTORY_BASE=base bash "$S/success.sh") > "$S/out" 2>&1; }
 base() { (cd "$r" && FACTORY_BASE=base FACTORY_BASELINE=1 bash "$S/success.sh") > "$S/out" 2>&1; }
-r=$(fresh); mkdir -p "$r/.claude/skills/plan-feature"; cp "$B" "$r/.claude/skills/plan-feature/"
+r=$(fresh); mkdir -p "$r/.agents/skills/plan-feature"; cp "$B" "$r/.agents/skills/plan-feature/"
 
 mk <<'M'
 metric E1 "variables are exported" 'test "$BASE" = base && test -x "$B"' pass

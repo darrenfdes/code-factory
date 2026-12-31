@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Works with any agent, or none: git runs it. Refuses a commit from an agent
+# session (see is_agent) that changes the factory or its gates.
+# Turn on with: git config core.hooksPath code-factory/git-hooks
+top=$(git rev-parse --show-toplevel) && cd "$top" || exit 1
+. code-factory/hooks/factory-lib.sh
+is_agent . || exit 0
+repo_init "$top"
+bad=0
+# --no-renames: moving a protected file away counts as deleting it.
+while IFS= read -r -d '' status && IFS= read -r -d '' f; do
+  # A gate the commit adds is new, not weakened.
+  [ "$status" = A ] && case "$f" in code-factory/*|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|.github/*|.ignore) ;; *) continue ;; esac
+  # is_protected looks for the file on disk; a deleted gate is gone from there.
+  if is_protected "$f" || { [ "$status" = D ] && git show "HEAD:$f" >/dev/null 2>&1 && is_gate_name "$f"; }; then
+    echo "Blocked by factory: agents may not modify $f (see docs/agents/factory.md)" >&2; bad=1
+  fi
+done < <(git diff --cached --name-status --no-renames -z)
+exit "$bad"

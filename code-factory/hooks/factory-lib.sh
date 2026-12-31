@@ -24,7 +24,7 @@ is_agent() {
 }
 
 # --- Harness protection -------------------------------------------------
-# Agents may not modify the factory (hooks, settings, skills, agents, CI) or
+# Agents may not modify the factory (hooks, settings, skills, roles, CI) or
 # weaken its gates (existing lint/format/test configs, a committed success.sh).
 # Creating a config from scratch is allowed; reading anything is allowed.
 
@@ -78,11 +78,23 @@ to_rel() {
   norm_path "$p"; REL=$NORM
 }
 
+# is_gate_name <path>: 0 if the file name is a lint, format or test config.
+is_gate_name() {
+  case "${1##*/}" in
+    .eslintrc*|eslint.config.*|.prettierrc*|prettier.config.*|biome.json|biome.jsonc|\
+    tsconfig*.json|jsconfig.json|vitest.config.*|jest.config.*|.c8rc*|.nycrc*|\
+    .markdownlint*|.shellcheckrc) return 0 ;;
+  esac
+  return 1
+}
+
 # is_protected <path>: 0 if an agent may not modify it. Needs repo_init.
 is_protected() {
   local p; to_rel "$1"; p=$REL
   case "$p" in
-    .claude|.claude/*|.github|.github/*|.ignore) return 0 ;;
+    code-factory|code-factory/*|.github|.github/*|.ignore) return 0 ;;
+    # Skills, hook wiring and role files of each supported agent.
+    .agents|.agents/*|.claude|.claude/*|.codex|.codex/*|.cursor|.cursor/*|.gemini|.gemini/*) return 0 ;;
     # git's own config and hooks: writing them can skip every hook.
     .git|.git/config|.git/hooks|.git/hooks/*) return 0 ;;
   esac
@@ -100,11 +112,8 @@ is_protected() {
       "$g"|"$g"/config|"$g"/hooks|"$g"/hooks/*) return 0 ;;
     esac
   done
+  is_gate_name "$p" && [ -e "$REPO_TOP/$p" ] && return 0
   case "${p##*/}" in
-    .eslintrc*|eslint.config.*|.prettierrc*|prettier.config.*|biome.json|biome.jsonc|\
-    tsconfig*.json|jsconfig.json|vitest.config.*|jest.config.*|.c8rc*|.nycrc*|\
-    .markdownlint*|.shellcheckrc)
-      [ -e "$REPO_TOP/$p" ] && return 0 ;;
     success.sh)
       [[ "$p" == .scratch/*/plans/*/success.sh ]] \
         && git -C "$REPO_TOP" cat-file -e "HEAD:$p" 2>/dev/null && return 0 ;;

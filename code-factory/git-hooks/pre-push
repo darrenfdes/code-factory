@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Works with any agent, or none: git runs it. Refuses a push from an agent
+# session (see is_agent) to the base branch.
+# Turn on with: git config core.hooksPath code-factory/git-hooks
+top=$(git rev-parse --show-toplevel) && cd "$top" || exit 1
+. code-factory/hooks/factory-lib.sh
+is_agent . || exit 0
+while read -r _ _ remote_ref _; do
+  case "$remote_ref" in
+    "refs/heads/$BASE_BRANCH"|refs/heads/main|refs/heads/master)
+      echo "Blocked by factory: agents never push to ${remote_ref#refs/heads/}; open a draft PR (see docs/agents/factory.md)" >&2
+      exit 1 ;;
+  esac
+done
+exit 0

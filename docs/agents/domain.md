@@ -1,3 +1,5 @@
 # Domain documentation
 
-Before exploring, read the root `CONTEXT.md` and any relevant decisions in `docs/adr/`. Skip missing files silently. This repository uses one domain context. Use glossary terms in tickets, tests and reviews. Record new agreed terms through domain modeling. Flag conflicts with a recorded decision by number and title before proposing a change.
+- Read the root `CONTEXT.md`, and the decisions in `docs/adr/` that touch your area. Either may not exist yet.
+- Use the glossary's terms in tickets, tests and reviews. Add a new term once it is agreed.
+- When your change conflicts with a recorded decision, name the decision by number and title before you propose it.
