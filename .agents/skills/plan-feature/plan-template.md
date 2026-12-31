@@ -51,9 +51,9 @@ What the implementation must **not** do to get the metrics green. Each boundary 
 
 | ID | Must not | Command |
 | --- | --- | --- |
-| B1 | Delete, skip, or thin out tests | `.claude/skills/plan-feature/boundaries.sh tests-not-weakened "$BASE"` |
-| B2 | Change files outside the planned paths | `.claude/skills/plan-feature/boundaries.sh paths-within "$BASE" '<glob>' ...` (list this slice's paths, plus `.scratch/<effort>/*`) |
-| B3 | Touch what this ticket doesn't own (e.g. the `verify` script) | `.claude/skills/plan-feature/boundaries.sh unchanged "$BASE" <path> ...` |
+| B1 | Delete, skip, or thin out tests | `.agents/skills/plan-feature/boundaries.sh tests-not-weakened "$BASE"` |
+| B2 | Change files outside the planned paths | `.agents/skills/plan-feature/boundaries.sh paths-within "$BASE" '<glob>' ...` (list this slice's paths, plus `.scratch/<effort>/*`) |
+| B3 | Touch what this ticket doesn't own (e.g. the `verify` script) | `.agents/skills/plan-feature/boundaries.sh unchanged "$BASE" <path> ...` |
 
 `$BASE` is `origin/master` for slice 1, and the slice below for a stacked slice. In `success.sh`, every command is single-quoted and every variable it uses is exported.
 

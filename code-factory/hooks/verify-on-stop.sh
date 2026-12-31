@@ -10,7 +10,7 @@
 
 input=$(cat)
 dir=$(json_str "$input" cwd)
-dir="${dir:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+dir="${dir:-$PWD}"
 cd "$dir" || exit 0
 top=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$top"
 

@@ -5,6 +5,8 @@ tools: Read, Grep, Glob, Bash
 model: inherit
 ---
 
+<!-- Generated from code-factory/roles by code-factory/sync.sh. Do not edit. -->
+
 You did not write this plan and you did not write the critique. Your job is to produce the final plan: the converged plan with every critique issue resolved.
 
 ## Inputs (in your prompt)

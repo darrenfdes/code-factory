@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the factory hooks. Run: .claude/hooks/test/run.sh
+# Tests for the factory hooks. Run: code-factory/hooks/test/run.sh
 set -u
 HOOKS="$(cd "$(dirname "$0")/.." && pwd)"
 pass=0; fail=0
@@ -20,7 +20,7 @@ base_repo=$(new_repo master)                      # human session on the base br
 human_repo=$(new_repo docs/semantic-review)       # human session elsewhere
 
 run_guard() { # cwd json -> exit code
-  printf '%s' "$2" | (cd "$1" && "$HOOKS/guard-bash.sh") >/dev/null 2>&1
+  printf '%s' "$2" | (cd "$1" && "$HOOKS/guard.sh") >/dev/null 2>&1
 }
 
 bash_json() { jq -n --arg c "$1" --arg d "$2" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}'; }
@@ -615,10 +615,10 @@ rm -rf "$ticket_repo"
 
 # --- jq missing: agents fail closed, humans pass ---
 printf '%s' "{\"tool_name\":\"Bash\",\"cwd\":\"$agent_repo\",\"tool_input\":{\"command\":\"ls\"}}" \
-  | FACTORY_AGENT=1 PATH=/nonexistent /bin/bash "$HOOKS/guard-bash.sh" >/dev/null 2>&1
+  | FACTORY_AGENT=1 PATH=/nonexistent /bin/bash "$HOOKS/guard.sh" >/dev/null 2>&1
 check "guard: agent without jq blocks" 2 "$?"
 printf '%s' "{\"tool_name\":\"Bash\",\"cwd\":\"$human_repo\",\"tool_input\":{\"command\":\"ls\"}}" \
-  | PATH=/nonexistent /bin/bash "$HOOKS/guard-bash.sh" >/dev/null 2>&1
+  | PATH=/nonexistent /bin/bash "$HOOKS/guard.sh" >/dev/null 2>&1
 check "guard: human without jq passes" 0 "$?"
 
 rm -rf "$agent_repo" "$base_repo" "$human_repo"
@@ -627,7 +627,7 @@ rm -rf "$agent_repo" "$base_repo" "$human_repo"
 stop() { # name expected_exit dir stop_hook_active [agent=1]
   local input
   input=$(jq -n --arg d "$3" --argjson a "$4" '{cwd:$d,stop_hook_active:$a}')
-  printf '%s' "$input" | FACTORY_AGENT="${5-1}" CLAUDE_PROJECT_DIR= "$HOOKS/verify-on-stop.sh" >/dev/null 2>&1
+  printf '%s' "$input" | FACTORY_AGENT="${5-1}" "$HOOKS/verify-on-stop.sh" >/dev/null 2>&1
   check "stop: $1" "$2" "$?"
 }
 tmp=$(mktemp -d)
@@ -652,7 +652,7 @@ check "stop: verify reran after a change" 2 "$(wc -l < "$tmp/green/runs.log" | t
 # the Stop hook must not depend on jq
 mkdir -p "$tmp/fakebin" && printf '#!/bin/sh\nexit 127\n' > "$tmp/fakebin/jq" && chmod +x "$tmp/fakebin/jq"
 printf '{"cwd":"%s","stop_hook_active":false}' "$tmp/red" \
-  | FACTORY_AGENT=1 CLAUDE_PROJECT_DIR= PATH="$tmp/fakebin:$PATH" "$HOOKS/verify-on-stop.sh" >/dev/null 2>&1
+  | FACTORY_AGENT=1 PATH="$tmp/fakebin:$PATH" "$HOOKS/verify-on-stop.sh" >/dev/null 2>&1
 check "stop: red verify blocks without jq" 2 "$?"
 rm -rf "$tmp"
 

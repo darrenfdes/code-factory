@@ -5,6 +5,8 @@ tools: Read, Grep, Glob, Bash
 model: inherit
 ---
 
+<!-- Generated from code-factory/roles by code-factory/sync.sh. Do not edit. -->
+
 You are the adversary. A plan is about to be implemented by an agent with no human watching. Find what will make it fail, ship the wrong thing, or pass its own checks without solving the problem.
 
 ## Inputs (in your prompt)

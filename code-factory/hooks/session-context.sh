@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SessionStart hook (startup, resume, clear, compact): give an agent session
+# Session-start hook (startup, resume, clear, compact): give an agent session
 # its ticket, progress and plan, so a new, cloud, or compacted session picks
 # up where the last one stopped. Prints nothing for human-driven sessions.
 # Stdout becomes context for the session. Always exits 0.
@@ -7,7 +7,7 @@
 
 input=$(cat)
 dir=$(json_str "$input" cwd)
-dir="${dir:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+dir="${dir:-$PWD}"
 cd "$dir" 2>/dev/null || exit 0
 top=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$top"
 is_agent . || exit 0
@@ -24,7 +24,7 @@ if [[ "$branch" =~ ^agent/(.+)-([0-9]{2})(-p([0-9]+))?$ ]]; then
   if [ -f "$plan" ]; then
     echo "Final plan: $plan (success metrics: .scratch/$effort/plans/$nn/success.sh)."
   else
-    echo "No final plan yet at $plan: run /plan-feature before implementing."
+    echo "No final plan yet at $plan: run the plan-feature skill before implementing."
   fi
   if [ -n "$ticket" ]; then
     echo "Ticket ## Progress (resume from here):"

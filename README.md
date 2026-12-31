@@ -1,13 +1,13 @@
 # Code Factory
 
-A setup for [Claude Code](https://claude.com/claude-code) that turns tickets into pull requests. Humans steer (specs, review, merge); agents execute (plan, implement, verify, open draft PRs).
+A setup that lets coding agents turn tickets into pull requests. Humans steer (specs, review, merge); agents execute (plan, implement, verify, open draft PRs).
 
-The full rules are in [docs/agents/factory.md](docs/agents/factory.md).
+It is wired for Claude Code, Codex, Cursor and Gemini CLI, and any agent that reads `AGENTS.md` can follow it. The rules are in [docs/agents/factory.md](docs/agents/factory.md).
 
 ## How it works
 
 1. Write a ticket with acceptance criteria in `.scratch/<effort>/issues/`.
-2. Run `/ship-ticket <ticket>`. The agent claims it with an `agent/*` branch.
+2. Ask your agent to run the `ship-ticket` skill on it. The agent claims it with an `agent/*` branch.
 3. Two independent plans are converged, attacked by a critic and fixed. Success metrics are written as commands that fail before the code exists.
 4. The agent implements until the metrics pass, opens a draft PR and has it reviewed against the ticket.
 5. You review and merge. Agents never approve or merge.
@@ -16,34 +16,50 @@ The full rules are in [docs/agents/factory.md](docs/agents/factory.md).
 
 | Path | What it is |
 | --- | --- |
-| `.claude/skills/` | `/plan-feature` and `/ship-ticket` |
-| `.claude/agents/` | Planner, critic, fixer and reviewer subagents |
-| `.claude/hooks/` | Guard, stop-time verification and session context, with tests |
+| `AGENTS.md` | Where every agent starts |
+| `.agents/skills/` | The `plan-feature` and `ship-ticket` skills |
+| `code-factory/roles/` | Planner, critic, fixer and reviewer prompts |
+| `code-factory/hooks/` | Guard, stop-time verification and session context, with tests |
+| `code-factory/git-hooks/` | Optional git hooks that work with any agent |
+| `.claude/`, `.codex/`, `.cursor/`, `.gemini/` | Thin wiring for each agent |
 | `.github/` | PR template and CI |
-| `docs/agents/` | The factory rules and the issue tracker conventions |
+| `docs/agents/` | The factory rules, per-agent notes and issue tracker conventions |
 | `scenarios/` | Holdout cases that agents cannot read |
+
+## Agent support
+
+| Agent | Guard | Verify on stop | Session context | Status |
+| --- | --- | --- | --- | --- |
+| Claude Code | yes | yes | yes | hook wiring tested with simulated calls |
+| Codex | yes, once you trust the hooks | yes | yes | tested live with Codex CLI 0.160 |
+| Cursor | yes | yes | yes, not in cloud agents | tested with simulated calls in its documented format, not live |
+| Gemini CLI | yes | yes | yes, not after compression | tested with simulated calls in its documented format, not live |
+| Others | git hooks | run it yourself | read the ticket | instructions only |
+
+See [docs/agents/agents.md](docs/agents/agents.md) for setup and limits.
 
 ## Requirements
 
-- Claude Code, `git`, `bash`, `jq` and the GitHub CLI (`gh`).
-- The `/tdd` and `/code-review` skills from [mattpocock/skills](https://github.com/mattpocock/skills).
-- Node and npm for the verification gate: it runs `npm run verify` and does nothing until your `package.json` has that script. For another stack, change `.claude/hooks/verify-on-stop.sh`, `.claude/settings.json` and `.github/workflows/verify.yml`.
+- A coding agent, `git`, `bash`, `jq` and the GitHub CLI (`gh`).
+- The `tdd` and `code-review` skills from [mattpocock/skills](https://github.com/mattpocock/skills), installed for your agent.
+- Node and npm for the verification gate: it runs `npm run verify` and does nothing until your `package.json` has that script. For another stack, change `code-factory/hooks/verify-on-stop.sh`, `.claude/settings.json` and `.github/workflows/verify.yml`.
 
 ## Install
 
-Copy these into your repository, merging with any files you already have: `.claude/`, `.github/`, `.ignore`, `docs/`, `scenarios/`, `.scratch/`, `AGENTS.md`, `CLAUDE.md` and `CONTEXT.md`. Then:
+Copy these into your repository, merging with any files you already have: `code-factory/`, `.agents/`, `.github/`, `.ignore`, `docs/`, `scenarios/`, `.scratch/`, `AGENTS.md`, `CONTEXT.md`, and the directory of each agent you use (`.claude/` with `CLAUDE.md`, `.codex/`, `.cursor/`, `.gemini/`). Copy `.claude/skills/` with its symbolic links kept (`cp -R` does).
+
+`sync.sh` writes role copies for all four agents. If you use fewer, remove the others from its two `for agent in` lists.
+
+Then:
 
 1. Fill in `CONTEXT.md`.
-2. The base branch is `master`. To use another, see "Changing the base branch" in the factory rules.
-3. Turn on GitHub branch protection for the base branch. The hooks are a seatbelt, not a lock.
-4. Run the tests:
+2. Do what your agent needs, from [docs/agents/agents.md](docs/agents/agents.md).
+3. The base branch is `master`. To use another, see "Changing the base branch" in the factory rules.
+4. Turn on GitHub branch protection for the base branch. The hooks are a seatbelt, not a lock.
+5. Run the tests:
 
 ```bash
-.claude/hooks/test/run.sh
-```
-
-```bash
-.claude/skills/plan-feature/test/run.sh
+code-factory/hooks/test/run.sh && code-factory/hooks/test/agents.sh && .agents/skills/plan-feature/test/run.sh
 ```
 
 ## Credits

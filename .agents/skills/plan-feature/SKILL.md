@@ -20,11 +20,13 @@ Everything goes in `.scratch/<effort>/plans/<NN>/`:
 
 Templates: [plan-template.md](plan-template.md), [success-template.sh](success-template.sh).
 
-**Saving subagent output.** The planner, critic and fixer are read-only, so you write their files. Each one's result is its whole document: the plan starts at `# Plan:`, and the critique ends at its `Verdict:` line. That result may arrive as a final message or as a hand-back message; either way, write it to the file unchanged, with the Write tool. When a result is a summary or is cut off (no `# Plan:` heading, no `Verdict:` line), use `SendMessage` to ask that same agent for the whole document, and save the reply.
+**Running a role.** `planner`, `plan-critic` and `plan-fixer` are roles in `code-factory/roles/`. Run each as a subagent with a fresh context. If your agent has no subagents, run each in a separate new session; see `docs/agents/agents.md`. Never play a role yourself in this conversation: the independence is the point.
+
+**Saving a role's output.** The planner, critic and fixer are read-only, so you write their files. Each one's result is its whole document: the plan starts at `# Plan:`, and the critique ends at its `Verdict:` line. That result may arrive as a final message or as a hand-back message; either way, write it to the file unchanged. When a result is a summary or is cut off (no `# Plan:` heading, no `Verdict:` line), ask that same subagent or session for the whole document, and save the reply. If it can no longer be reached, run the role again.
 
 ## 1. Two fresh plans (parallel)
 
-Launch two `planner` subagents in one message, so neither sees the other. Each gets the ticket path, the template path, and its lens:
+Launch two `planner` subagents, in parallel if your agent can, so neither sees the other. Each gets the ticket path, the template path, and its lens:
 
 - **Plan A, lens "minimal":** the simplest design that fully meets every acceptance criterion. Fewest moving parts, smallest surface, no speculative generality.
 - **Plan B, lens "robust":** design for failure modes, edge input, and testability first. Clear seams, and fit with the decided tickets and the work that will build on this.

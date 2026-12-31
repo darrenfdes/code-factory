@@ -1,6 +1,6 @@
 # Code factory
 
-How agents turn tickets into pull requests in this repo. Humans steer (specs, scenarios, review, merge); agents execute (plan, implement, verify, open PRs).
+How coding agents turn tickets into pull requests in this repo, whichever agent you use. What differs per agent is in [agents.md](agents.md). Humans steer (specs, scenarios, review, merge); agents execute (plan, implement, verify, open PRs).
 
 ## Policy
 
@@ -14,15 +14,15 @@ How agents turn tickets into pull requests in this repo. Humans steer (specs, sc
 | Merge | **Human approval on every PR.** Agents never approve or merge. The repo owner merges, bottom-up for a stack. |
 | Retry budget | At most **5 metric-improvement rounds** per slice, **2 review rounds**, and **2 CI fix rounds** per PR, then hand back to a human. |
 | Holdout | `scenarios/cases/` is not readable or editable by agent sessions. |
-| The factory itself | Agent sessions cannot modify `.claude/`, `.github/`, `.ignore`, existing lint/format/test configs, or a committed `success.sh`. Changes to the factory come from your own sessions. |
+| The factory itself | Agent sessions cannot modify `code-factory/`, `.github/`, `.ignore`, an agent's config directory (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`), existing lint/format/test configs, or a committed `success.sh`. Changes to the factory come from your own sessions. |
 
 ### Agent sessions vs your sessions
 
-The rules bind **agent sessions** only: a session whose checkout is on an `agent/*` branch, or one started with `FACTORY_AGENT=1`. Detecting by branch means a session moved to the cloud stays an agent. Sessions you drive on any other branch are not restricted, so you can tell Claude to merge a PR you have approved.
+The rules bind **agent sessions** only: a session whose checkout is on an `agent/*` branch, or one started with `FACTORY_AGENT=1`. Detecting by branch means a session moved to the cloud stays an agent. Sessions you drive on any other branch are not restricted, so you can tell your agent to merge a PR you have approved.
 
 ### Enforcement
 
-`.claude/hooks/guard-bash.sh` (PreToolUse) blocks agent sessions from:
+`code-factory/hooks/guard.sh` runs before each tool call and blocks agent sessions from:
 - merging or approving, through `gh pr` or `gh api` (REST or GraphQL, including an `--input` request body), and `gh` aliases, which hide what they run;
 - marking a PR ready while any of its checks is failing or pending;
 - opening a non-draft PR, or a PR (or `gh pr edit --base`) to any base but `master` or an `agent/*` slice;
@@ -33,9 +33,11 @@ The rules bind **agent sessions** only: a session whose checkout is on an `agent
 - reaching `scenarios/` through the shell or file tools;
 - **modifying the factory or weakening its gates**.
 
-That last rule covers file tools, and shell writes whose target is `.claude/`, `.github/`, `.ignore`, an existing lint/format/test config, or a committed `success.sh`. Shell writes are redirect targets, and the files named by `sed -i`, `cp` (its destination), `mv`, `rm`, `tee`, `git checkout --` and similar. Creating a new config is allowed. `CLAUDE.md` and this file are not blocked: they only affect later sessions, every edit reaches you in a PR, and the scope reviewer flags them. The guard fails closed for agents if `jq` is missing.
+That last rule covers file tools, and shell writes whose target is `code-factory/`, `.github/`, `.ignore`, an agent's config directory, an existing lint/format/test config, or a committed `success.sh`. Shell writes are redirect targets, and the files named by `sed -i`, `cp` (its destination), `mv`, `rm`, `tee`, `git checkout --` and similar. Creating a new config is allowed. `AGENTS.md` and this file are not blocked: they only affect later sessions, every edit reaches you in a PR, and the scope reviewer flags them. The guard fails closed for agents if `jq` is missing or the tool call cannot be read, and a tool it does not know counts as one that writes.
 
-`.claude/hooks/verify-on-stop.sh` (Stop) is the `verify` gate and does not need `jq`. `.claude/hooks/session-context.sh` (SessionStart, including after compaction) hands an agent session its ticket, `## Progress`, slice and plan, so new, cloud and compacted sessions resume where the last stopped. All three share `.claude/hooks/factory-lib.sh`. Tests: `.claude/hooks/test/run.sh`.
+`code-factory/hooks/verify-on-stop.sh`, run when the agent stops, is the `verify` gate and does not need `jq`. `code-factory/hooks/session-context.sh`, run at session start (and after compaction, where the agent reports it), hands an agent session its ticket, `## Progress`, slice and plan, so new, cloud and compacted sessions resume where the last stopped. All three share `code-factory/hooks/factory-lib.sh`. Tests: `code-factory/hooks/test/run.sh` and `code-factory/hooks/test/agents.sh`.
+
+How each agent runs these hooks, and what covers an agent that has none, is in [agents.md](agents.md).
 
 The guard lexes each command (`shell_lex` in `factory-lib.sh`) and judges each simple command by its own words.
 - **Data is not a command.** Text in a quoted argument (a commit message, a PR title or body) doesn't count, and nor does a heredoc that is only data (notes, a file's contents).
@@ -76,9 +78,14 @@ Blocked by: 03, 04
 <!-- the agent appends here: done, next, blockers. The next session (local or cloud) resumes from this. -->
 ```
 
+## Skills, roles and subagents
+
+- `/name` in these docs means the skill called `name`. How you invoke it depends on your agent.
+- A **role** is a prompt in `code-factory/roles/`. "A `planner` subagent" means that role, run in a fresh context that has not seen this conversation. [agents.md](agents.md#running-a-role) says how, including for an agent with no subagents.
+
 ## The blueprint
 
-The `/ship-ticket` skill (`.claude/skills/ship-ticket/SKILL.md`) runs this. **D** = deterministic step (a command, same every time). **A** = agent step (judgment).
+The `/ship-ticket` skill (`.agents/skills/ship-ticket/SKILL.md`) runs this. **D** = deterministic step (a command, same every time). **A** = agent step (judgment).
 
 | # | Step | Kind |
 | --- | --- | --- |
@@ -99,13 +106,13 @@ Steps 4–10 run once per slice. Agents stop at step 10, or at a hand-back. Merg
 
 ## Planning
 
-`/plan-feature` (`.claude/skills/plan-feature/SKILL.md`) runs before any implementation, inside or outside the factory. Its files go in `.scratch/<effort>/plans/<NN>/`:
+`/plan-feature` (`.agents/skills/plan-feature/SKILL.md`) runs before any implementation, inside or outside the factory. Its files go in `.scratch/<effort>/plans/<NN>/`:
 
 1. **Two fresh plans.** Two `planner` subagents run in parallel, each with a clean context and a different lens: *minimal* (simplest design that meets every criterion) and *robust* (failure modes, seams, fit with later work).
 2. **Converge.** The shipping agent merges them into `plan-converged.md`, recording which choice came from which plan and why.
 3. **Adversarial critique.** A `plan-critic` subagent attacks the converged plan, looking for spec gaps, gameable metrics, false assumptions, bad slicing, scope, and seams. Every issue needs evidence.
 4. **Fix.** A *new* `plan-fixer` subagent resolves every issue, fixing or rejecting each with a reason, and writes the final `plan.md`. A blocker it rejects unconvincingly gets one more critique round, then goes back to the human.
-5. **Success metrics and boundaries.** `plan.md` defines metrics as shell commands that pass or fail, mapped to every acceptance criterion, plus **boundaries**: what the implementation must not do to get green. At minimum no deleted, skipped or thinned tests, and no changes outside the planned paths, checked with `.claude/skills/plan-feature/boundaries.sh`. Metrics prefer an outside source of truth (for example git itself on a fixture repo) over expected values the agent writes. They become `success.sh`. `FACTORY_BASELINE=1 success.sh` checks each metric against its expected baseline: new behavior **fails** with the reason the plan names, and guards and boundaries pass. A metric that passes before any code exists measures nothing. A helper script a metric calls is first validated against a throwaway reference implementation outside the repo, with broken variants it must catch. The plan commit freezes metrics and helpers; a later change needs a justification the scope reviewer checks, and a review finding on a frozen file is an accepted risk in the PR body, or a hand-back if it could make a metric pass falsely.
+5. **Success metrics and boundaries.** `plan.md` defines metrics as shell commands that pass or fail, mapped to every acceptance criterion, plus **boundaries**: what the implementation must not do to get green. At minimum no deleted, skipped or thinned tests, and no changes outside the planned paths, checked with `.agents/skills/plan-feature/boundaries.sh`. Metrics prefer an outside source of truth (for example git itself on a fixture repo) over expected values the agent writes. They become `success.sh`. `FACTORY_BASELINE=1 success.sh` checks each metric against its expected baseline: new behavior **fails** with the reason the plan names, and guards and boundaries pass. A metric that passes before any code exists measures nothing. A helper script a metric calls is first validated against a throwaway reference implementation outside the repo, with broken variants it must catch. The plan commit freezes metrics and helpers; a later change needs a justification the scope reviewer checks, and a review finding on a frozen file is an accepted risk in the PR body, or a hand-back if it could make a metric pass falsely.
 
 During implementation the agent converges on `success.sh`: implement, measure, improve the code (never the metric), and repeat, up to 5 rounds per slice.
 
@@ -127,7 +134,7 @@ Step 8 runs these reviews in parallel, against the slice's base, after the draft
 | --- | --- | --- |
 | Correctness | Is the code right? | `/code-review` |
 | Spec-based | Is every acceptance criterion and success metric *really* met? Evidence per item; a metric that passes while its criterion is not met counts as a failure. | **two** independent `spec-reviewer` subagents; both must pass |
-| Scope-based | Does every change trace to a plan step for *this* slice? It lists creep, missing work, and weakening (edited `success.sh`, loosened tests, `map.md`, `CLAUDE.md`, `scenarios/`). | `scope-reviewer` subagent |
+| Scope-based | Does every change trace to a plan step for *this* slice? It lists creep, missing work, and weakening (edited `success.sh`, loosened tests, `map.md`, `AGENTS.md`, `scenarios/`). | `scope-reviewer` subagent |
 | Silent failures | Can git, filesystem, network or model failures vanish into empty or stale output? | `silent-failure-hunter` subagent, when the diff touches those calls |
 
 **Reviews converge.** Only findings reachable in normal use block. A finding that needs an unusual environment (odd permissions, races, adversarial or obfuscated input, exotic filesystems) is an accepted risk: a code comment at the site and a line in the PR body. Chasing ever-rarer cases spends the review budget and invites regressions in common workflows. Nothing reaches CI unreviewed: if the last allowed round's fixes would be the final commit, revert to the last reviewed state and document what is left instead.
@@ -153,7 +160,7 @@ Local worktrees are the default. Before closing the laptop (a closed lid sleeps 
 
 1. The agent commits WIP and pushes its `agent/*` branch. Agents push after every green step, so origin is rarely far behind.
 2. The agent updates the ticket's `## Progress`.
-3. Say "move to cloud" in the session, or use **Continue in cloud** in the title bar. The cloud session resumes from the pushed branch, runs `npm ci`, and the same rules apply (draft PR, no merge).
+3. Move the session to your agent's cloud, or start a cloud session on the pushed branch. It resumes from the pushed branch, runs `npm ci`, and the same rules apply (draft PR, no merge).
 
 This is a manual trigger: nothing detects the lid closing.
 
@@ -166,8 +173,12 @@ This is a manual trigger: nothing detects the lid closing.
 
 ## Metrics
 
-One file per PR in `.scratch/code-factory/metrics/` (format in its README), rolled up weekly. Review the rollup: merge-without-edits rate and CI rounds tell you where the harness needs work. A repeated failure gets a rule in `CLAUDE.md` or a check in `verify`, not just a fix.
+One file per PR in `.scratch/code-factory/metrics/` (format in its README), rolled up weekly. Review the rollup: merge-without-edits rate and CI rounds tell you where the harness needs work. A repeated failure gets a rule in `AGENTS.md` or a check in `verify`, not just a fix.
 
 ## Changing the base branch
 
-`master` is defined in `.claude/hooks/factory-lib.sh` (`BASE_BRANCH`) for the hooks. It is also written out in: `.github/workflows/verify.yml` (triggers), `.claude/skills/ship-ticket/SKILL.md`, `.claude/skills/plan-feature/plan-template.md`, `.claude/agents/*-reviewer.md`, `CLAUDE.md`, this file, and the hook tests. Change them together: `grep -rn master .claude .github CLAUDE.md docs/agents`.
+`master` is defined in `code-factory/hooks/factory-lib.sh` (`BASE_BRANCH`) for the hooks. It is also written out in the CI triggers, the skills, the reviewer roles, this file and the hook tests. Find them all, change them together, then run `code-factory/sync.sh`:
+
+```bash
+grep -rn master code-factory .agents .github docs/agents
+```

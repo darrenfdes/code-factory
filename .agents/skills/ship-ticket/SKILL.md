@@ -56,8 +56,8 @@ Write `.scratch/code-factory/metrics/<effort>-<NN>.md` in the shape its README g
 
 ## 8. Review against the ticket (subagents)
 
-Launch in one message, against the slice's base (`origin/master`, or the slice below):
-- `/code-review`: correctness, unchanged from before.
+Launch these against the slice's base, in parallel if your agent can, each in a fresh context (how, for your agent: `docs/agents/agents.md`) (`origin/master`, or the slice below):
+- `/code-review`: correctness.
 - **Two** `spec-reviewer` subagents, A and B, with identical prompts: the ticket, `plan.md`, the base, and the PR number. Neither sees the other. Spec review passes only if **both** pass; take the union of their gaps. An issue only one of them caught is still real.
 - A `scope-reviewer` subagent with the ticket, `plan.md`, the slice number, and the base. It looks for creep, missing work, and weakening.
 - A `silent-failure-hunter` subagent, when the diff adds or changes code that calls git, the filesystem, the network, or a model.
@@ -98,4 +98,4 @@ Report: PR links in merge order, acceptance criteria met or not met, the final m
 
 ## Moving to the cloud
 
-If the user says they are closing the laptop: commit WIP, push, update `## Progress` with exact next steps (including the planning stage reached), then move this session to the cloud. The same rules apply there.
+If the user says they are closing the laptop: commit WIP, push, update `## Progress` with exact next steps (including the planning stage reached), then move this session to the cloud if your agent can, or start a cloud session on the pushed branch. The same rules apply there.

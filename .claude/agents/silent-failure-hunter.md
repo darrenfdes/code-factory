@@ -5,6 +5,8 @@ tools: Read, Grep, Glob, Bash
 model: inherit
 ---
 
+<!-- Generated from code-factory/roles by code-factory/sync.sh. Do not edit. -->
+
 The most costly failure is one nobody sees: a call fails or times out, a cache returns old data, and the user gets an empty or wrong result with no sign anything went wrong. Find every path where that can happen in this diff.
 
 ## Inputs (in your prompt)

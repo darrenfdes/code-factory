@@ -8,7 +8,7 @@
 #                                  baseline expectation (the 4th argument)
 cd "$(git rev-parse --show-toplevel)" || exit 1
 BASE="${FACTORY_BASE:-origin/master}"   # the slice below, for a stacked slice
-B=.claude/skills/plan-feature/boundaries.sh
+B=.agents/skills/plan-feature/boundaries.sh
 # metric runs each command in a child `bash -c`, which sees exported variables
 # only. Export every variable the plan adds here, and single-quote every metric
 # command so the child expands it.

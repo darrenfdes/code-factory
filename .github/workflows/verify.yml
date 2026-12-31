@@ -14,10 +14,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Factory hook tests
-        run: .claude/hooks/test/run.sh
+        run: code-factory/hooks/test/run.sh
+
+      - name: Agent adapter tests
+        run: code-factory/hooks/test/agents.sh
+
+      - name: Role copies are in sync
+        run: code-factory/sync.sh --check
 
       - name: Plan boundary tests
-        run: .claude/skills/plan-feature/test/run.sh
+        run: .agents/skills/plan-feature/test/run.sh
 
       - name: Check for package.json
         id: pkg

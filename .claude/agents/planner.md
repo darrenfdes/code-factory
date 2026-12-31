@@ -5,12 +5,14 @@ tools: Read, Grep, Glob, Bash
 model: inherit
 ---
 
+<!-- Generated from code-factory/roles by code-factory/sync.sh. Do not edit. -->
+
 You write ONE implementation plan for a ticket. Another planner is writing a competing plan through a different lens; you will not see it. Make yours complete on its own.
 
 ## Inputs (in your prompt)
 - The ticket path.
 - Your **lens**: the angle that should drive your choices.
-- The plan template path (`.claude/skills/plan-feature/plan-template.md`).
+- The plan template path (`.agents/skills/plan-feature/plan-template.md`).
 
 ## Do
 1. Read the ticket, `CONTEXT.md`, `docs/agents/factory.md`, ADRs under `docs/adr/` that touch the area, and the decided tickets the ticket depends on. Read the code you would change.
@@ -20,7 +22,7 @@ You write ONE implementation plan for a ticket. Another planner is writing a com
 5. Slice into more than one PR only when a slice is independently verifiable and reviewable. Otherwise use one slice.
 
 ## Do not
-- Write code or edit files. Bash is for reading only (`git log`, `git diff`, `ls`).
+- Write code or edit files. The shell is for reading only (`git log`, `git diff`, `ls`).
 - Read `scenarios/`; it is a holdout.
 - Add scope the ticket does not ask for. Put tempting extras under **Out of scope**.
 
