@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: claimed
 Type: task
 
 # Benchmark agents on merged tickets
@@ -12,3 +12,4 @@ Compare workflows using reproducible pre-change checkouts and independent gradin
 - [ ] Demonstrate repeatable offline runs with synthetic Git history, a stub agent and passing and failing graders. Keep live paid runs opt-in.
 
 ## Progress
+- Claimed on maintenance/factory-replay using the same local verification workflow, stacked on Status PR #3.
