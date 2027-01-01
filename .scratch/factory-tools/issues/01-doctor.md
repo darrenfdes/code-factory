@@ -14,3 +14,15 @@ Give operators a local setup check before starting a session. Use the approved m
 
 ## Progress
 - Claimed on the approved maintenance branch before planning.
+- Implemented the root command with test-first offline fixtures. The CLI suite passed. The template correctly reports missing package.json. Next run the frozen metrics and open the draft.
+
+```
+PASS  M1  Fixtures
+PASS  M2  Package-free checkout
+PASS  M3  Usage
+PASS  M4  Regression
+PASS  M5  Independent healthy, broken-wiring and failing-verification smoke test
+PASS  B1  Weaken tests
+PASS  B2  Expand scope
+PASS  B3  Alter wiring or gates
+```

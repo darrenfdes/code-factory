@@ -1,0 +1,43 @@
+#!/bin/sh
+if [ "$#" -ne 1 ] || [ "$1" != doctor ]; then
+    echo "Usage: ./factory doctor" >&2
+    exit 2
+fi
+
+failed=0
+for tool in bash git jq gh node npm; do
+    if command -v "$tool" >/dev/null; then
+        echo "PASS $tool"
+    else
+        echo "FAIL $tool: install $tool and add it to PATH"
+        failed=1
+    fi
+done
+check_base() {
+    library=code-factory/hooks/factory-lib.sh
+    if ! command -v bash >/dev/null || ! command -v git >/dev/null; then
+        echo "SKIP base requires bash and git"
+        return
+    fi
+    if ! base=$(bash -c 'source "$1" && printf %s "$BASE_BRANCH"' doctor "$library") ||
+       ! git check-ref-format "refs/heads/$base" || [ "${base#-}" != "$base" ]; then
+        echo "FAIL invalid base. Set BASE_BRANCH in $library"
+        return 1
+    fi
+    for ref in "refs/heads/$base" "refs/remotes/origin/$base"; do
+        if oid=$(git show-ref --verify --hash "$ref" 2>/dev/null) &&
+           git cat-file -e "$oid^{commit}" 2>/dev/null; then
+            echo "PASS base $ref"
+            return
+        fi
+    done
+    echo "FAIL base $base missing. Create the branch or fetch it from origin."
+    return 1
+}
+check_base || failed=1
+if command -v node >/dev/null; then
+    node code-factory/doctor.cjs || failed=1
+else
+    echo "SKIP hooks and verification require node"
+fi
+exit "$failed"
