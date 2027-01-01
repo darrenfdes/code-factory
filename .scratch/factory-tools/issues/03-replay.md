@@ -1,4 +1,4 @@
-Status: claimed
+Status: resolved
 Type: task
 
 # Benchmark agents on merged tickets
@@ -28,3 +28,5 @@ PASS  B3  Alter hooks or existing command implementations
 ```
 - Opened draft PR #4 on Status #3 and recorded metrics. Next run independent reviews.
 - Review round 1 fixed canonical grader paths, bounded Git operations, Docker diagnostics and timeout classification. Scoped cleanup assertions to this fixture and verified summary repeatability. Eight tests and all nine metrics passed.
+- Correctness, both spec reviews, scope and silent failure reviews passed. Both parallel runs passed all six metrics and three boundaries. A separate stalled Git validation probe returned ETIMEDOUT before Docker started.
+- Next: confirm final local verification and GitHub checks, then gh pr ready
