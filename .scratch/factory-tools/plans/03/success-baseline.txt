@@ -1,0 +1,9 @@
+OK     M1  fails: replay.test.cjs
+OK     M2  fails: MODULE_NOT_FOUND
+OK     M3  fails: missing-selection
+OK     M4  fails: missing-diagnostic
+OK     M5  fails: replay-cli-failed
+OK     M6  passes
+OK     B1  passes
+OK     B2  passes
+OK     B3  passes
