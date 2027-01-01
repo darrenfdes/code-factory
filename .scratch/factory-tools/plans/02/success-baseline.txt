@@ -1,0 +1,7 @@
+OK     M1  fails: status.test.cjs
+OK     M2  fails: undocumented
+OK     M3  passes
+OK     M4  fails: Usage
+OK     B1  passes
+OK     B2  passes
+OK     B3  passes
