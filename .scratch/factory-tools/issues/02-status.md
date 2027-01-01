@@ -1,4 +1,4 @@
-Status: claimed
+Status: resolved
 Type: task
 Blocked by: 01
 
@@ -30,3 +30,5 @@ PASS  B3  Alter Doctor or coordination CLI
 - Review round 1 added registry-only conflicts, prerequisite freshness, stricter worktree and check parsing, portable read-only stubs and probe diagnostics. Five CLI tests passed. Next repeat the independent reviews.
 - Review round 2 included remote-only branch claims, rejected malformed PR heads and differentiated probe errors. Seven CLI tests passed. Next confirm the final reviews.
 - Continued at user direction beyond the two review rounds. Bound GitHub checks to origin and labeled probe failures by source and ticket. Eight tests and the smoke fixture passed.
+- Correctness, both spec reviews, scope and silent failure reviews passed. All four metrics and three boundaries passed. The approved maintenance stack uses local verification.
+- Next: confirm final checks, then gh pr ready
