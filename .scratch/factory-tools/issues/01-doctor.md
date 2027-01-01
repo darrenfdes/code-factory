@@ -1,4 +1,4 @@
-Status: claimed
+Status: resolved
 Type: task
 
 # Diagnose Code Factory setup with factory doctor
@@ -28,3 +28,5 @@ PASS  B3  Alter wiring or gates
 ```
 - Opened draft PR #2 and recorded metrics. Next run independent reviews.
 - Review round 1 fixed invalid HEAD, filtered Cursor guards, npm launch failures and hidden Git lookup errors. Offline regressions passed. Next rerun reviews.
+- Correctness, both spec reviews, scope and silent failure review passed. A dangling agent directory symlink appears absent. All five metrics and three boundaries passed.
+- Next: CI green, then gh pr ready

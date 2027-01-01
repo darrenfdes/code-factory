@@ -32,6 +32,7 @@ const scripts = ['guard.sh', 'verify-on-stop.sh', 'session-context.sh'];
 const actions = ['guard', 'verify', 'context'];
 
 function checkAgent({ name, file, prefix, adapter, matcher, events = ['PreToolUse', 'Stop', 'SessionStart'], trust }) {
+  // A dangling directory symlink also appears absent to existsSync.
   if (!fs.existsSync(file.split('/')[0])) return console.log(`SKIP ${name}: agent not installed`);
   console.log(`MANUAL ${name}: ${trust}`);
   let config;
