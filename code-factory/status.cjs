@@ -11,8 +11,11 @@ function probe(tool, ...args) {
     })
   } catch (error) {
     if (!error.code && error.status === undefined) throw error
-    const reason = error.code === 'ETIMEDOUT' ? 'timeout' : error.status ? 'exit ' + error.status : 'unavailable'
-    warnings.add(tool + ' ' + args[0] + ' ' + reason)
+    const reason = /^E[A-Z0-9]+$/.test(error.code) ? error.code : error.status ? 'exit ' + error.status : 'unavailable'
+    const operation = args[0] === 'show'
+      ? (args[1].endsWith(':claims.json') ? 'show registry' : 'show ticket')
+      : args[0]
+    warnings.add(tool + ' ' + operation + ' ' + reason)
     return null
   }
 }
@@ -62,6 +65,7 @@ function tickets() {
 }
 
 function classify(row, busy) {
+  if (!row.file && !busy) return 'unknown'
   if (row.status === 'duplicate') return 'unknown (duplicate ticket)'
   if (row.status === 'resolved') return 'resolved'
   if (row.status === 'ready-for-human') return 'waiting for human'
@@ -81,7 +85,7 @@ function validOid(s) {
 }
 
 function validBranch(name) {
-  return name && !/[\s~^:?*\\\[\x00-\x1f\x7f]|\.\.|\/\/|@\{|\/\.|[/.]$|\.lock(\/|$)/.test(name)
+  return typeof name === 'string' && name && !name.startsWith('.') && !name.startsWith('/') && !/[\s~^:?*\\\[\x00-\x1f\x7f]|\.\.|\/\/|@\{|\/\.|[/.]$|\.lock(\/|$)/.test(name)
 }
 
 function origin() {
@@ -121,7 +125,7 @@ function pullRequests() {
     '--json', 'number,headRefName,headRefOid,statusCheckRollup,isCrossRepository'))
   if (!Array.isArray(prs) || prs.length >= 100) return null
   if (!prs.every(p => p && Number.isSafeInteger(p.number) && p.number > 0 && validOid(p.headRefOid)
-    && typeof p.headRefName === 'string' && p.headRefName)) return null
+    && validBranch(p.headRefName))) return null
   return prs
 }
 
@@ -212,8 +216,14 @@ const claims = refs && readClaims(refs.get('factory-sessions'))
 for (const row of rows.values()) {
   row.current = refs && git('show', refs.get('master') + ':' + row.file) === fs.readFileSync(row.file, 'utf8')
 }
-for (const [id, claim] of claims || []) {
-  if (!rows.has(id) && claim.state !== 'released')
+const candidates = new Set(claims?.keys())
+for (const name of refs?.keys() || []) {
+  const id = name.match(/^agent\/([a-zA-Z0-9][a-zA-Z0-9_-]*-\d{2,})(?:-p\d+)?$/)?.[1]
+  if (id) candidates.add(id)
+}
+for (const id of candidates) {
+  const claim = claims?.get(id)
+  if (!rows.has(id) && claim?.state !== 'released')
     rows.set(id, { id, paths: [], deps: [], status: 'reservation' })
 }
 const trees = worktrees()

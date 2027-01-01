@@ -56,13 +56,13 @@ case "$*" in
 esac
 exec "${execFileSync('which', ['git'], { encoding: 'utf8' }).trim()}" "$@"
 `)
-  function status(prs = [], inspect = () => {}) {
+  function status(prs = [], inspect = () => {}, search = cwd + ':' + process.env.PATH) {
     write('prs', JSON.stringify(prs))
     const snapshot = () => [git('show-ref'), git('ls-remote', 'origin'), git('worktree', 'list', '--porcelain'),
       git('diff', 'HEAD', '--', '.scratch'), git('ls-files', '--others', '--', '.scratch')]
     const before = snapshot()
     const result = require('node:child_process').spawnSync('./factory', ['status'], {
-      cwd, encoding: 'utf8', env: { ...process.env, PATH: cwd + ':' + process.env.PATH }
+      cwd, encoding: 'utf8', env: { ...process.env, PATH: search }
     })
     assert.deepEqual(snapshot(), before)
     assert(!fs.existsSync(cwd + '/bad'))
@@ -74,7 +74,7 @@ exec "${execFileSync('which', ['git'], { encoding: 'utf8' }).trim()}" "$@"
   fs.mkdirSync(cwd + '/code-factory')
   const script = 'code-factory/status.cjs'
   if (fs.existsSync(script)) fs.copyFileSync(script, cwd + '/' + script)
-  return { git, status, oid, write, ticket, commit }
+  return { git, status, oid, write, ticket, commit, cwd }
 }
 
 test('queue explains blockers and flags nested paths across stacked work', t => {
@@ -173,7 +173,7 @@ case "$1" in
   worktree) printf 'worktree /here\\0HEAD ${oid}\\0branch refs/heads/bad name\\0\\0';;
   *) exit 1;;
 esac`)
-  assert.match(status([], err => assert.equal(err, 'status: git show exit 1\n')),
+  assert.match(status([], err => assert.equal(err, 'status: git show registry exit 1\nstatus: git show ticket exit 1\n')),
     /x-03 .*ownership unknown.*worktrees unknown/)
   write('git', `#!/bin/sh
 case "$1" in
@@ -201,4 +201,30 @@ exit 2
     assert.doesNotMatch(err, /private diagnostic/)
   })
   assert.match(out, /x-03 .*worktrees unknown.*PR checks unknown/)
+})
+
+test('advertised branches reserve missing tickets until released or ownership becomes unknown', t => {
+  const { git, status, write, commit } = fixture(t)
+  git('push', '-q', 'origin', 'HEAD:agent/x-08', 'HEAD:agent/y-09-p2')
+  const out = status()
+  assert.match(out, /^x-08 claimed .*ticket unknown/m)
+  assert.match(out, /^y-09 claimed .*ticket unknown/m)
+  write('claims.json', '{} ')
+  commit()
+  git('push', '-q', 'origin', 'HEAD:factory-sessions')
+  assert.match(status(), /^x-08 unknown .*ownership unknown/m)
+})
+
+test('malformed PR names and unavailable gh cannot establish an empty PR list', t => {
+  const { status, oid, write, cwd } = fixture(t)
+  for (const name of ['agent/x-03 ', '.bad', '/bad'])
+    assert.match(status([{ ...pr(oid), headRefName: name }]), /x-03 .*PR checks unknown/)
+  write('git', `#!/bin/sh
+case "$1" in
+  ls-remote) printf '%s\\trefs/heads/master\\n' '${oid}';;
+  *) exit 1;;
+esac`)
+  fs.unlinkSync(cwd + '/gh')
+  fs.symlinkSync(process.execPath, cwd + '/node')
+  assert.match(status([], err => assert.match(err, /gh pr ENOENT/), cwd), /PR checks unknown/)
 })

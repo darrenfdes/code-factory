@@ -28,3 +28,4 @@ PASS  B3  Alter Doctor or coordination CLI
 ```
 - Opened draft PR #3 on Doctor #2 and recorded metrics. Next run independent reviews.
 - Review round 1 added registry-only conflicts, prerequisite freshness, stricter worktree and check parsing, portable read-only stubs and probe diagnostics. Five CLI tests passed. Next repeat the independent reviews.
+- Review round 2 included remote-only branch claims, rejected malformed PR heads and differentiated probe errors. Seven CLI tests passed. Next confirm the final reviews.
