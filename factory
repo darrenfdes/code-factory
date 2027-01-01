@@ -13,6 +13,7 @@ for tool in bash git jq gh node npm; do
         failed=1
     fi
 done
+
 check_base() {
     library=code-factory/hooks/factory-lib.sh
     if ! command -v bash >/dev/null || ! command -v git >/dev/null; then
@@ -20,23 +21,34 @@ check_base() {
         return
     fi
     if ! base=$(bash -c 'source "$1" && printf %s "$BASE_BRANCH"' doctor "$library") ||
-       ! git check-ref-format "refs/heads/$base" || [ "${base#-}" != "$base" ]; then
+       [ "$base" = HEAD ] || [ "${base#-}" != "$base" ]; then
         echo "FAIL invalid base. Set BASE_BRANCH in $library"
         return 1
     fi
+    if ! git check-ref-format "refs/heads/$base"; then
+        echo "FAIL Git rejected an invalid branch or failed. Check Git and BASE_BRANCH in $library"
+        return 1
+    fi
     for ref in "refs/heads/$base" "refs/remotes/origin/$base"; do
-        if oid=$(git show-ref --verify --hash "$ref" 2>/dev/null) &&
-           git cat-file -e "$oid^{commit}" 2>/dev/null; then
-            echo "PASS base $ref"
-            return
-        fi
+        git show-ref --verify --quiet "$ref"
+        case $? in
+            1) continue ;;
+            0) if git rev-parse --verify "$ref^{commit}" >/dev/null; then
+                   echo "PASS base $ref"
+                   return
+               fi ;;
+        esac
+        echo "FAIL Git could not inspect $ref. Check repository integrity."
+        return 1
     done
     echo "FAIL base $base missing. Create the branch or fetch it from origin."
     return 1
 }
+
 check_base || failed=1
+
 if command -v node >/dev/null; then
-    node code-factory/doctor.cjs || failed=1
+    node code-factory/doctor.cjs "$(command -v npm)" || failed=1
 else
     echo "SKIP hooks and verification require node"
 fi

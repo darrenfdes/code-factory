@@ -45,7 +45,7 @@ function checkAgent({ name, file, prefix, adapter, matcher, events = ['PreToolUs
     const command = prefix + (adapter ? `code-factory/hooks/adapt.sh ${adapter} ${actions[index]}` : script);
     const entries = config?.hooks?.[event];
     const registered = Array.isArray(entries) && entries.some(entry => {
-      if (adapter === 'cursor') return entry?.command === command;
+      if (adapter === 'cursor') return entry?.command === command && (index !== 0 || entry.matcher === undefined);
       if (index === 0 && entry?.matcher !== matcher) {
         if (name !== 'Claude Code' || typeof entry?.matcher !== 'string' ||
             entry.matcher.split('|').sort().join('|') !== matcher.split('|').sort().join('|')) return false;
@@ -53,7 +53,13 @@ function checkAgent({ name, file, prefix, adapter, matcher, events = ['PreToolUs
       return Array.isArray(entry?.hooks) && entry.hooks.some(hook =>
         hook?.type === 'command' && hook.command === command);
     });
-    if (!registered) return fail(`${name} ${event}: restore ${command} in ${file}${index ? "" : " with matcher " + matcher}`);
+    if (!registered) {
+      let fix = `${name} ${event}: restore ${command} in ${file}`;
+      if (index === 0) {
+        fix += adapter === 'cursor' ? ' without a matcher' : ' with matcher ' + matcher;
+      }
+      return fail(fix);
+    }
     console.log(`PASS ${name} ${event}`);
   });
 }
@@ -87,8 +93,8 @@ function verify() {
   if (typeof pkg.scripts?.verify !== 'string' || !pkg.scripts.verify.trim()) {
     return fail('Set package.json scripts.verify to a nonblank command.');
   }
-  const result = spawnSync('npm', ['run', 'verify'], { stdio: 'inherit' });
-  if (result.error?.code === 'ENOENT') return console.log('SKIP verify requires npm');
+  if (!process.argv[2]) return console.log("SKIP verify requires npm");
+  const result = spawnSync(process.argv[2], ['run', 'verify'], { stdio: 'inherit' });
   if (result.status !== 0) {
     return fail(`npm run verify failed (${result.error || result.signal || result.status}). Resolve the errors above.`);
   }

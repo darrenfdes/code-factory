@@ -27,3 +27,4 @@ PASS  B2  Expand scope
 PASS  B3  Alter wiring or gates
 ```
 - Opened draft PR #2 and recorded metrics. Next run independent reviews.
+- Review round 1 fixed invalid HEAD, filtered Cursor guards, npm launch failures and hidden Git lookup errors. Offline regressions passed. Next rerun reviews.

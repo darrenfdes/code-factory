@@ -31,6 +31,29 @@ cp "$lib" original
 base() {
   printf 'BASE_BRANCH="%s"\n' "$1" >"$lib"
 }
+git update-ref refs/remotes/origin/HEAD HEAD
+base HEAD
+doctor 1 ran
+expect '^FAIL invalid base'
+base master
+cat >bin/git <<'GIT'
+#!/bin/sh
+case "$1" in
+  check-ref-format) exit 0 ;;
+  show-ref) echo git-error >&2; exit 128 ;;
+  *) exit 2 ;;
+esac
+GIT
+chmod +x bin/git
+doctor 1 ran
+expect 'git-error'
+expect '^FAIL Git could not inspect'
+rm bin/git
+printf '#!/missing/interpreter\n' >bin/npm
+chmod +x bin/npm
+doctor 1 ''
+expect '^FAIL .*npm run verify'
+rm bin/npm
 base topic
 git branch topic
 doctor 0 ran
@@ -78,6 +101,11 @@ rewrite() {
   jq "$2" "$1" >edited
   mv edited "$1"
 }
+cp .cursor/hooks.json clean
+rewrite .cursor/hooks.json '.hooks.preToolUse[0].matcher="Bash"'
+doctor 1 ran
+expect '^FAIL Cursor preToolUse.*without a matcher'
+mv clean .cursor/hooks.json
 rewrite .claude/settings.json '.hooks.PreToolUse[0].matcher |= (split("|") | reverse | join("|")) | .hooks.Stop += [{hooks:[{type:"command",command:"touch unwanted"}]}]'
 doctor 0 ran
 test ! -e unwanted
