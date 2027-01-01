@@ -47,7 +47,7 @@ See [docs/agent-setup.md](docs/agent-setup.md) for setup and limits.
 
 ## Install
 
-Copy these into your repository, merging with any files you already have: `code-factory/`, `.agents/`, `.github/`, `.ignore`, `docs/`, `scenarios/`, `.scratch/`, `AGENTS.md`, `CONTEXT.md`, and the directory of each agent you use (`.claude/` with `CLAUDE.md`, `.codex/`, `.cursor/`, `.gemini/`). Copy `.claude/skills/` with its symbolic links kept (`cp -R` does).
+Copy these into your repository, merging with any files you already have: `factory` (keep it executable), `code-factory/`, `.agents/`, `.github/`, `.ignore`, `docs/`, `scenarios/`, `.scratch/`, `AGENTS.md`, `CONTEXT.md`, and the directory of each agent you use (`.claude/` with `CLAUDE.md`, `.codex/`, `.cursor/`, `.gemini/`). Copy `.claude/skills/` with its symbolic links kept (`cp -R` does).
 
 `sync.sh` writes role copies for all four agents. If you use fewer, remove the others from its two `for agent in` lists.
 
@@ -62,6 +62,18 @@ Then:
 ```bash
 code-factory/hooks/test/run.sh && code-factory/hooks/test/agents.sh && .agents/skills/plan-feature/test/run.sh
 ```
+
+## Check your setup
+
+Run this from the repository root in a project you trust. The check runs `npm run verify` once when configured, even if another check fails. That script runs with your permissions and can change files.
+
+```sh
+./factory doctor
+```
+
+The command checks required tools and looks for the configured base branch locally or in the local origin-tracking refs. It never fetches, so those refs can be stale. It checks the three shipped hook registrations and executable scripts for each installed agent. Omit directories for unused agents. A present directory needs its configuration file.
+
+Exit 1 means a required check failed. Follow the fixes on the `FAIL` lines, including setting a nonblank `scripts.verify` in the root `package.json`. Exit 0 can include skipped agents and manual reminders. Confirm trust in each installed agent using [agent setup](docs/agent-setup.md). In Codex, trust the project and approve all three hooks in `/hooks` after installation and whenever they change.
 
 ## Credits
 

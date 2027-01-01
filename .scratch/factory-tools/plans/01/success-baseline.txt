@@ -1,0 +1,8 @@
+OK     M1  fails: doctor.sh: No such file
+OK     M2  fails: ./factory: No such file
+OK     M3  fails: missing-usage
+OK     M4  passes
+OK     M5  fails: missing-executable-factory
+OK     B1  passes
+OK     B2  passes
+OK     B3  passes
