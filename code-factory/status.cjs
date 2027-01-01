@@ -1,6 +1,7 @@
 const fs = require('node:fs')
 const { execFileSync } = require('node:child_process')
 
+const warnings = new Set()
 function probe(tool, ...args) {
   try {
     return execFileSync(tool, args, {
@@ -10,6 +11,8 @@ function probe(tool, ...args) {
     })
   } catch (error) {
     if (!error.code && error.status === undefined) throw error
+    const reason = error.code === 'ETIMEDOUT' ? 'timeout' : error.status ? 'exit ' + error.status : 'unavailable'
+    warnings.add(tool + ' ' + args[0] + ' ' + reason)
     return null
   }
 }
@@ -77,6 +80,10 @@ function validOid(s) {
   return typeof s === 'string' && oid.test(s) && !/^0+$/.test(s)
 }
 
+function validBranch(name) {
+  return name && !/[\s~^:?*\\\[\x00-\x1f\x7f]|\.\.|\/\/|@\{|\/\.|[/.]$|\.lock(\/|$)/.test(name)
+}
+
 function origin() {
   const raw = git('ls-remote', '--heads', 'origin', 'master', 'factory-sessions', 'agent/*')
   if (!raw?.endsWith('\n')) return null
@@ -85,7 +92,7 @@ function origin() {
     const [sha, ref, ...extra] = line.split('\t')
     if (!validOid(sha) || extra.length || !ref?.startsWith('refs/heads/')) return null
     const name = ref.slice(11)
-    if (refs.has(name) || /[\s~^:?*\\\[\x00-\x1f]|\.\.|\/\/|@\{|\/\.|[/.]$|\.lock(\/|$)/.test(name)) return null
+    if (refs.has(name) || !validBranch(name)) return null
     refs.set(name, sha)
   }
   return refs.has('master') ? refs : null
@@ -102,7 +109,7 @@ function worktrees() {
     if (!head?.startsWith('HEAD ') || !validOid(head.slice(5))) return null
     if (!rest.every(s => /^(locked|prunable)( |$)/.test(s))) return null
     if (branch === 'detached') continue
-    if (!branch?.startsWith('branch refs/heads/') || branch.length === 18) return null
+    if (!branch?.startsWith('branch refs/heads/') || !validBranch(branch.slice(18))) return null
     if (trees.has(branch.slice(18))) return null
     trees.set(branch.slice(18), { path, sha: head.slice(5), prunable: rest.some(s => s.startsWith('prunable')) })
   }
@@ -137,13 +144,17 @@ function check(c) {
 
 function checks(pr, sha) {
   const rollup = pr.statusCheckRollup
-  if (pr.isCrossRepository !== false || sha !== pr.headRefOid || !Array.isArray(rollup) || !rollup.length) return 'unknown'
+  if (pr.isCrossRepository !== false || sha !== pr.headRefOid || !Array.isArray(rollup) || !rollup.length || rollup.length >= 100) return 'unknown'
   const results = rollup.map(check)
   return ['unknown', 'failing', 'pending', 'passing'].find(result => results.includes(result))
 }
 
+function matchesBranch(name, id) {
+  return name.replace(/-p\d+$/, '') === 'agent/' + id
+}
+
 function branches(source, id) {
-  return [...(source?.keys() || [])].filter(name => name.replace(/-p\d+$/, '') === 'agent/' + id)
+  return [...(source?.keys() || [])].filter(name => matchesBranch(name, id))
 }
 
 const validResource = (r) => /^[\w.:+-]+$/.test(r)
@@ -198,20 +209,34 @@ function reservation(row, claim, names, refs) {
 const rows = tickets()
 const refs = origin()
 const claims = refs && readClaims(refs.get('factory-sessions'))
+for (const row of rows.values()) {
+  row.current = refs && git('show', refs.get('master') + ':' + row.file) === fs.readFileSync(row.file, 'utf8')
+}
+for (const [id, claim] of claims || []) {
+  if (!rows.has(id) && claim.state !== 'released')
+    rows.set(id, { id, paths: [], deps: [], status: 'reservation' })
+}
 const trees = worktrees()
 const prs = pullRequests()
 for (const row of rows.values()) {
-  row.blockers = row.deps.filter(id => rows.get(id)?.status !== 'resolved')
-    .map(id => id + (rows.has(id) ? ' unresolved' : ' missing'))
+  row.blockers = []
+  for (const id of row.deps) {
+    const dep = rows.get(id)
+    if (!dep || !dep.file) row.blockers.push(id + ' missing')
+    else if (dep.status !== 'resolved') row.blockers.push(id + ' unresolved')
+    else if (!dep.current) row.blockers.push(id + ' unknown')
+  }
   const names = branches(refs, row.id)
   const claim = claims?.get(row.id)
   row.state = classify(row, claim ? claim.state !== 'released' : claims && names.length)
   row.busy = row.status !== 'resolved' && (row.state.startsWith('claimed') || row.state === 'waiting for human')
   row.notes = []
+  if (!row.file) row.notes.push('ticket unknown')
+  if (!row.paths.length || !row.paths.every(validPath)) row.notes.push('scope unknown')
   reservation(row, claim, names, refs)
   if (!claims) row.notes.push('ownership unknown')
   if (!refs) row.notes.push('origin unknown')
-  if (!refs || git('show', refs.get('master') + ':' + row.file) !== fs.readFileSync(row.file, 'utf8'))
+  if (!row.current)
     row.notes.push('master unknown')
   if (!trees) row.notes.push('worktrees unknown')
   for (const name of branches(trees, row.id)) {
@@ -220,16 +245,16 @@ for (const row of rows.values()) {
   }
   if (!prs) row.notes.push('PR checks unknown')
   for (const pr of prs || []) {
-    if (pr.headRefName.replace(/-p\d+$/, '') === 'agent/' + row.id)
+    if (matchesBranch(pr.headRefName, row.id))
       row.notes.push('PR #' + pr.number + ' checks ' + checks(pr, refs?.get(pr.headRefName)))
   }
 }
 for (const id of [...rows.keys()].sort()) {
   const row = rows.get(id)
-  if (!row.paths.length || !row.paths.every(validPath)) row.notes.push('scope unknown')
   for (const other of rows.values()) {
     if (other !== row && (other.busy || other.state === 'ready') && overlaps(row.paths, other.paths))
       row.notes.push('overlap ' + other.id)
   }
   console.log([id, row.state, ...row.blockers, ...row.notes].join(' '))
 }
+for (const warning of warnings) console.error('status: ' + warning)
