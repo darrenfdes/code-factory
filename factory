@@ -1,6 +1,9 @@
 #!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = status ]; then
+    exec node code-factory/status.cjs
+fi
 if [ "$#" -ne 1 ] || [ "$1" != doctor ]; then
-    echo "Usage: ./factory doctor" >&2
+    echo "Usage: ./factory doctor | status" >&2
     exit 2
 fi
 
