@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: claimed
 Type: task
 Blocked by: 01
 
@@ -14,3 +14,4 @@ Help operators choose parallel work from one view. Reconcile with any coordinati
 - [ ] Document usage and run existing factory suites.
 
 ## Progress
+- Claimed on maintenance/factory-status. User approved stacking on Doctor PR #2 with local verification.
