@@ -13,3 +13,16 @@ Compare workflows using reproducible pre-change checkouts and independent gradin
 
 ## Progress
 - Claimed on maintenance/factory-replay using the same local verification workflow, stacked on Status PR #3.
+- Implemented replay, Docker isolation, reporting and documentation. Six focused tests passed. Next open the stacked draft and review.
+
+```
+PASS  M1  Offline replay, repeatability, deadlines and cleanup
+PASS  M2  Zero passes
+PASS  M3  Selection guidance
+PASS  M4  Malformed input
+PASS  M5  Independent CLI replay and arithmetic
+PASS  M6  Existing dispatcher commands
+PASS  B1  Weaken tests
+PASS  B2  Expand scope
+PASS  B3  Alter hooks or existing command implementations
+```

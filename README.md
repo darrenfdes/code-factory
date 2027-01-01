@@ -85,6 +85,44 @@ Status reads live origin heads and compares local ticket content with the advert
 
 Linked worktrees show local activity. Status selects the repository from the HTTPS or Git SSH URL of origin, overriding GitHub CLI defaults. Local paths and unsupported remotes leave PR checks unknown. Diagnostics on stderr identify failed probes and affected ticket IDs without printing credentials or raw errors. Open PR checks require matching origin heads and complete check data. A full page of 100 PRs leaves checks unknown. Failed or incomplete probes also show unknown. Status runs read-only Git and GitHub queries, skips lazy fetching and leaves parallel selection to you.
 
+## Comparing workflows on merged tickets
+
+Choose 10–20 merged tickets when available. Sample the kinds of changes and difficulty levels your team actually handles. Recover each original brief from the ticket history and pin the full commit ID from immediately before work began. For a merge commit, check that its first parent actually represents that starting point. Keep independent shell graders outside the repository. Inspect each historical tree and image for later answers, credentials, equivalent grader copies and holdouts before running.
+
+Run from the repository root with a local Docker daemon and a trusted, already cached image containing `/bin/sh` and your tools. This offline example uses a stub that saves the brief. Replace the image and revision with local values and save the JSON as `../sample.json`.
+
+```json
+{
+  "model": "stub",
+  "workflow": "offline",
+  "image": "alpine:3.21",
+  "argv": ["/bin/sh", "-c", "cat > submission"],
+  "timeoutMs": 5000,
+  "tickets": [{
+    "id": "sample",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "brief": "hello",
+    "grader": "grade.sh",
+    "humanEdits": 0,
+    "ciRounds": 0,
+    "cost": 0
+  }]
+}
+```
+
+```sh
+echo 'test "$(cat submission)" = hello' > ../grade.sh
+./factory replay ../sample.json
+```
+
+Use unique IDs. Grader paths resolve relative to the manifest. Replay exports regular Git blobs with executable bits into a fresh directory per ticket. It skips `.git`, `.scratch`, `scenarios`, symlinks and submodules. Choose projects that build with those omissions. The agent receives the exact brief on stdin in writable `/work`. After agent removal, a separate offline container runs `/bin/sh /grader.sh` with the candidate and script mounted read-only. Exit 0 passes and 1 fails. Other grader exits and agent failures count as errors. Each phase gets its own deadline.
+
+Replay disables image pulls and defaults to offline execution. Use `./factory replay ../sample.json --live` only for intentional networked or paid runs. It enables agent networking and leaves grading offline. Supply a trusted image designed for that workflow. Replay passes no host environment variables to the container. To compare workflows, rerun with identical tickets, graders and deadlines, changing the workflow label and agent configuration together.
+
+Stdout contains ordered JSON `attempts` followed by `summary`. Each attempt reports the ID, revision, model, workflow, outcome, elapsed milliseconds including export and cleanup, and any supplied measurements. Errors and timeouts include a phase and diagnostic. Record optional human edit counts, CI rounds and USD cost from observation, CI history and billing for that workflow. Missing measurements and dependent totals appear as `null`. The summary counts attempts and passes, divides passes by attempts for `acceptanceRate`, and totals edits, CI rounds, time and cost. `costPerPass` includes costs of unsuccessful attempts and is `null` with zero passes or incomplete costs.
+
+Failed grades and timeouts exit 0. Manifest and infrastructure errors exit nonzero. Check stderr for input diagnostics and the JSON for attempt errors. Run the offline tests with `REPLAY_TEST_IMAGE=alpine:3.21 node --test code-factory/test/replay.test.cjs` using a cached shell image.
+
 ## Credits
 
 The issue tracker and triage label conventions follow [mattpocock/skills](https://github.com/mattpocock/skills) (MIT).
