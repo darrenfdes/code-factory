@@ -26,3 +26,4 @@ PASS  B1  Weaken tests
 PASS  B2  Expand scope
 PASS  B3  Alter wiring or gates
 ```
+- Opened draft PR #2 and recorded metrics. Next run independent reviews.
