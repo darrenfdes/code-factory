@@ -43,12 +43,13 @@ Blocked by: ${deps}
   git('push', '-q', 'origin', 'HEAD:master', 'HEAD:agent/x-03-p2')
   git('worktree', 'add', '-q', '-b', 'agent/x-03-p2', 'linked')
   write('gh', `#!/bin/sh
-test "$*" = "pr list --state open --limit 100 --json number,headRefName,headRefOid,statusCheckRollup,isCrossRepository" || { touch bad; exit 1; }
+test "$*" = "pr list --repo github.com/fixture/project --state open --limit 100 --json number,headRefName,headRefOid,statusCheckRollup,isCrossRepository" || { touch bad; exit 1; }
 cat prs
 `)
   write('git', `#!/bin/sh
 test "$GIT_NO_LAZY_FETCH" = 1 || touch bad
 case "$*" in
+  "remote get-url origin") echo "https://secret@github.com/fixture/project.git"; exit 0;;
   "ls-remote --heads origin master factory-sessions agent/*") test "$#" = 6 || { touch bad; exit 1; };;
   "worktree list --porcelain -z") test "$#" = 4 || { touch bad; exit 1; };;
   "show "*) test "$#" = 2 && echo "$2" | grep -Eq '^[a-f0-9]{40}:(claims.json|[.]scratch/x/issues/[0-9]+-.+[.]md)$' || { touch bad; exit 1; };;
@@ -62,7 +63,7 @@ exec "${execFileSync('which', ['git'], { encoding: 'utf8' }).trim()}" "$@"
       git('diff', 'HEAD', '--', '.scratch'), git('ls-files', '--others', '--', '.scratch')]
     const before = snapshot()
     const result = require('node:child_process').spawnSync('./factory', ['status'], {
-      cwd, encoding: 'utf8', env: { ...process.env, PATH: search }
+      cwd, encoding: 'utf8', env: { ...process.env, PATH: search, GH_REPO: 'other/project' }
     })
     assert.deepEqual(snapshot(), before)
     assert(!fs.existsSync(cwd + '/bad'))
@@ -160,6 +161,7 @@ test('incomplete probes, missing objects and duplicate ticket IDs remain unknown
   write('.scratch/x/issues/01-other.md', 'Status: resolved')
   write('git', `#!/bin/sh
 case "$1" in
+  remote) echo https://github.com/fixture/project.git;;
   ls-remote) printf '%s\\trefs/heads/master\\njunk' '${oid}';;
   worktree) printf 'worktree /here\\0HEAD ${oid}\\0detached\\0';;
   *) exit 1;;
@@ -169,14 +171,16 @@ esac`)
   assert.match(out, /x-03 .*origin unknown.*worktrees unknown/)
   write('git', `#!/bin/sh
 case "$1" in
+  remote) echo https://github.com/fixture/project.git;;
   ls-remote) printf '%s\\trefs/heads/master\\n%s\\trefs/heads/factory-sessions\\n' '${oid}' '${'f'.repeat(40)}';;
   worktree) printf 'worktree /here\\0HEAD ${oid}\\0branch refs/heads/bad name\\0\\0';;
   *) exit 1;;
 esac`)
-  assert.match(status([], err => assert.equal(err, 'status: git show registry exit 1\nstatus: git show ticket exit 1\n')),
+  assert.match(status([], err => assert.match(err, /show registry exit 1.*\n.*show ticket x-01 exit 1/)),
     /x-03 .*ownership unknown.*worktrees unknown/)
   write('git', `#!/bin/sh
 case "$1" in
+  remote) echo https://github.com/fixture/project.git;;
   ls-remote) printf '%s\\trefs/heads/master\\n%s\\trefs/heads/agent/x-03\\n' '${oid}' '${oid}';;
   worktree) printf 'worktree /gone\\0HEAD ${oid}\\0branch refs/heads/agent/x-03\\0prunable gone\\0\\0';;
   *) exit 1;;
@@ -188,16 +192,17 @@ test('a terminated worktree needs a branch or detached marker and failed PR quer
   const { status, write, oid } = fixture(t)
   write('git', `#!/bin/sh
 case "$1" in
+  remote) echo https://github.com/fixture/project.git;;
   ls-remote) printf '%s\\trefs/heads/master\\n' '${oid}';;
   worktree) printf 'worktree /here\\0HEAD ${oid}\\0\\0';;
   *) exit 1;;
 esac`)
   write('gh', `#!/bin/sh
-echo 'private diagnostic' >&2
+echo 'authentication failed private diagnostic' >&2
 exit 2
 `)
   const out = status([], err => {
-    assert.match(err, /status: gh pr exit 2/)
+    assert.match(err, /status: gh pr exit 2 authentication/)
     assert.doesNotMatch(err, /private diagnostic/)
   })
   assert.match(out, /x-03 .*worktrees unknown.*PR checks unknown/)
@@ -221,10 +226,28 @@ test('malformed PR names and unavailable gh cannot establish an empty PR list', 
     assert.match(status([{ ...pr(oid), headRefName: name }]), /x-03 .*PR checks unknown/)
   write('git', `#!/bin/sh
 case "$1" in
+  remote) echo https://github.com/fixture/project.git;;
   ls-remote) printf '%s\\trefs/heads/master\\n' '${oid}';;
   *) exit 1;;
 esac`)
   fs.unlinkSync(cwd + '/gh')
   fs.symlinkSync(process.execPath, cwd + '/node')
   assert.match(status([], err => assert.match(err, /gh pr ENOENT/), cwd), /PR checks unknown/)
+})
+
+test('probe warnings distinguish network failures from missing ticket objects', t => {
+  const { status, write, oid } = fixture(t)
+  write('git', `#!/bin/sh
+case "$1" in
+  ls-remote) printf '%s\\trefs/heads/master\\n' '${oid}';;
+  remote) echo 'git@github.com:fixture/project.git';;
+  show) echo 'fatal: invalid object secret' >&2; exit 128;;
+  *) exit 1;;
+esac`)
+  write('gh', '#!/bin/sh\necho "dial tcp secret" >&2\nexit 1\n')
+  status([], err => {
+    assert.match(err, /show ticket x-03 exit 128 missing object/)
+    assert.match(err, /gh pr exit 1 network/)
+    assert.doesNotMatch(err, /secret/)
+  })
 })

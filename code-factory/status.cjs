@@ -12,10 +12,19 @@ function probe(tool, ...args) {
   } catch (error) {
     if (!error.code && error.status === undefined) throw error
     const reason = /^E[A-Z0-9]+$/.test(error.code) ? error.code : error.status ? 'exit ' + error.status : 'unavailable'
+    const message = String(error.stderr)
+    let category = ''
+    if (/authentication|permission denied|unauthorized|bad credentials|HTTP 40[13]/i.test(message))
+      category = ' authentication'
+    else if (/could not resolve|connection refused|network|timed out|dial tcp|no such host/i.test(message))
+      category = ' network'
+    else if (/bad object|invalid object|missing blob|does not exist in|not a valid object/i.test(message))
+      category = ' missing object'
+    const ticket = args[1]?.match(/:[.]scratch\/([\w-]+)\/issues\/(\d+)-/)
     const operation = args[0] === 'show'
-      ? (args[1].endsWith(':claims.json') ? 'show registry' : 'show ticket')
+      ? (args[1].endsWith(':claims.json') ? 'show registry' : 'show ticket ' + (ticket ? ticket[1] + '-' + ticket[2] : 'unknown'))
       : args[0]
-    warnings.add(tool + ' ' + operation + ' ' + reason)
+    warnings.add(tool + ' ' + operation + ' ' + reason + category)
     return null
   }
 }
@@ -120,10 +129,22 @@ function worktrees() {
   return trees
 }
 
+function repository(remote) {
+  const match = remote.match(/^(?:https:\/\/(?:[^/]+@)?|ssh:\/\/git@|git@)([a-zA-Z0-9.-]+)[/:]([\w.-]+\/[\w.-]+)$/)
+  if (!match) return null
+  const project = match[2].replace(/\.git$/, '')
+  if (project.split('/').some(part => !part || part === '.' || part === '..')) return null
+  return match[1] + '/' + project
+}
+
 function pullRequests() {
-  const prs = parse(probe('gh', 'pr', 'list', '--state', 'open', '--limit', '100',
+  const remote = git('remote', 'get-url', 'origin')?.replace(/\n$/, '')
+  if (!remote) return null
+  const repo = repository(remote)
+  if (!repo && !remote.startsWith('/')) return null
+  const prs = parse(probe('gh', 'pr', 'list', '--repo', repo || remote, '--state', 'open', '--limit', '100',
     '--json', 'number,headRefName,headRefOid,statusCheckRollup,isCrossRepository'))
-  if (!Array.isArray(prs) || prs.length >= 100) return null
+  if (!repo || !Array.isArray(prs) || prs.length >= 100) return null
   if (!prs.every(p => p && Number.isSafeInteger(p.number) && p.number > 0 && validOid(p.headRefOid)
     && validBranch(p.headRefName))) return null
   return prs

@@ -83,7 +83,7 @@ Declare scope in the ticket header with `Paths: src/lib, docs/agents`. Use repos
 
 Status reads live origin heads and compares local ticket content with the advertised master. It uses local Git objects only. Missing objects and changed tickets show `master unknown`. An agent branch or stacked slice claims work unless a version 1 factory-sessions record overrides it. Released records clear ownership. Active, paused and handoff records reserve work even when heads disagree or an active heartbeat is at least 30 minutes old. Those cases show `freshness unknown`. An unreadable advertised registry makes ownership unknown.
 
-Linked worktrees show local activity. Open PR checks require matching origin heads and complete check data. A full page of 100 PRs leaves checks unknown. Failed or incomplete probes also show unknown. Status runs read-only Git and GitHub queries, skips lazy fetching and leaves parallel selection to you.
+Linked worktrees show local activity. Status selects the repository from the HTTPS or Git SSH URL of origin, overriding GitHub CLI defaults. Local paths and unsupported remotes leave PR checks unknown. Diagnostics on stderr identify failed probes and affected ticket IDs without printing credentials or raw errors. Open PR checks require matching origin heads and complete check data. A full page of 100 PRs leaves checks unknown. Failed or incomplete probes also show unknown. Status runs read-only Git and GitHub queries, skips lazy fetching and leaves parallel selection to you.
 
 ## Credits
 
