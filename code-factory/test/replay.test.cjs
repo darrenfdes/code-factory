@@ -80,7 +80,10 @@ test('offline replay repeats isolated snapshots and independent grades', t => {
             id, revision, model: 'stub', workflow: 'offline', outcome: index ? 'fail' : 'pass',
             cost: null, humanEdits: null, ciRounds: null,
         })));
-        assert.equal(summary.acceptanceRate, 0.5);
+        assert.deepEqual({ ...summary, elapsedMs: 0 }, {
+            attempts: 2, passes: 1, acceptanceRate: 0.5, cost: null, costPerPass: null,
+            humanEdits: null, ciRounds: null, elapsedMs: 0,
+        });
         assert.ok(summary.elapsedMs > 0);
     }
 });
@@ -98,6 +101,7 @@ test('the entire manifest must be valid before invoking Docker', t => {
     const original = manifest.tickets[1];
     for (const patch of [
         { revision: 'HEAD' }, { revision: git('rev-parse', 'HEAD:base') }, { revision: '0'.repeat(40) },
+        ...(fs.existsSync(dir + '/REPO/base') ? [{ grader: 'REPO/base' }] : []),
         { grader: 'repo/base' }, { grader: 'inside' }, { grader: 'repo' }, { grader: 'grade,readonly' },
         { id: 'first' }, { brief: ' ' }, { cost: -1 }, { humanEdits: 0.1 }, { ciRounds: null },
     ]) {
@@ -136,10 +140,19 @@ test('deadlines and errors identify the phase and release containers and workspa
     const { manifest, run, dir } = fixture(t);
     manifest.tickets.pop();
     manifest.timeoutMs = 1500;
-    const containers = () => execFileSync('docker', ['ps', '-aq', '--filter', 'name=^/factory-replay-'], { encoding: 'utf8' });
+    const docker = execFileSync('which', ['docker'], { encoding: 'utf8' }).trim();
+    fs.writeFileSync(dir + '/docker', `#!/bin/sh
+if [ "$1" = run ]; then
+    for arg; do
+        case "$arg" in factory-replay-*) echo "$arg" >> ../names ;; esac
+    done
+fi
+exec "$REAL_DOCKER" "$@"
+`, { mode: 0o755 });
     const workspaces = () => fs.readdirSync(dir).filter(name => name.startsWith('factory-replay-'));
-    const before = containers();
+
     for (const [agent, grader, phase, outcome] of [
+        ['true', 'exit 0', undefined, 'pass'],
         ['sleep 10', 'exit 0', 'agent', 'timeout'],
         ['true', 'sleep 10', 'grader', 'timeout'],
         ['exit 1', 'exit 0', 'agent', 'error'],
@@ -148,13 +161,17 @@ test('deadlines and errors identify the phase and release containers and workspa
     ]) {
         manifest.argv = ['/bin/sh', '-c', agent];
         fs.writeFileSync(dir + '/grade', grader);
-        const result = run({ env: { ...process.env, TMPDIR: dir } });
-        assert.equal(result.status, outcome === 'timeout' ? 0 : 1, result.stderr + result.stdout);
+        const result = run({ env: { ...process.env, TMPDIR: dir, REAL_DOCKER: docker, PATH: dir + ":" + process.env.PATH } });
+        assert.equal(result.status, outcome === 'error' ? 1 : 0, result.stderr + result.stdout);
         const [record] = JSON.parse(result.stdout).attempts;
         assert.equal(record.phase, phase);
         assert.equal(record.outcome, outcome);
-        assert.ok(record.diagnostic);
-        assert.equal(containers(), before);
+        if (phase) assert.ok(record.diagnostic);
+        const names = fs.readFileSync(dir + '/names', 'utf8').trim().split('\n');
+        for (const name of names) {
+            assert.equal(execFileSync('docker', ['ps', '-aq', '--filter', 'name=^/' + name + '$']).length, 0);
+        }
+        fs.unlinkSync(dir + '/names');
         assert.deepEqual(workspaces(), []);
     }
 });
@@ -163,9 +180,34 @@ test('a cleanup failure is reported alongside the original error', t => {
     const { manifest, run, dir } = fixture(t);
     manifest.tickets.pop();
     const options = inspectDocker(dir);
-    fs.writeFileSync(dir + '/docker', '#!/bin/sh\nif [ "$1" = run ]; then exit 7; fi\nexit 3\n');
+    fs.writeFileSync(dir + '/docker', '#!/bin/sh\nif [ "$1" = run ]; then head -c 1200000 /dev/zero >&2; echo detail >&2; exit 7; fi\nexit 3\n');
     const result = run(options);
     assert.equal(result.status, 1);
     const [record] = JSON.parse(result.stdout).attempts;
-    assert.match(record.diagnostic, /7.*cleanup/i);
+    assert.match(record.diagnostic, /7.*detail.*cleanup/is);
+});
+
+test('deadline before container creation stays a timeout', t => {
+    const { manifest, run, dir } = fixture(t);
+    manifest.tickets.pop();
+    manifest.timeoutMs = 30;
+    const options = inspectDocker(dir);
+    fs.writeFileSync(dir + '/docker', '#!/bin/sh\nif [ "$1" = run ]; then exec sleep 5; fi\necho "Error: No such container: $4" >&2; exit 1\n');
+    const result = run(options);
+    assert.equal(result.status, 0, result.stdout);
+    assert.equal(JSON.parse(result.stdout).attempts[0].outcome, 'timeout');
+});
+
+test('a stalled blob export reports the revision and operation', t => {
+    const { manifest, run, dir } = fixture(t);
+    manifest.tickets.pop();
+    const options = inspectDocker(dir);
+    options.env.REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    fs.writeFileSync(dir + '/git', '#!/bin/sh\ncase "$*" in *"cat-file blob"*) exec sleep 12;; esac\nexec "$REAL_GIT" "$@"\n', { mode: 0o755 });
+    const result = run(options);
+    assert.equal(result.status, 1);
+    const [record] = JSON.parse(result.stdout).attempts;
+    assert.match(record.diagnostic, /cat-file.*blob/);
+    assert.ok(record.diagnostic.includes(record.revision));
+    assert.equal(fs.existsSync(dir + '/calls'), false);
 });

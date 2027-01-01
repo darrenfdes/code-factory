@@ -23,10 +23,19 @@ const { randomUUID } = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
 
 function git(...args) {
-    return execFileSync('git', ['--no-replace-objects', ...args], {
-        env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
-        stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
-    });
+    return runGit(args, 'pipe');
+}
+
+function runGit(args, output) {
+    try {
+        return execFileSync('git', ['--no-replace-objects', ...args], {
+            timeout: 5000, killSignal: 'SIGKILL',
+            env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+            stdio: ['ignore', output, 'pipe'], maxBuffer: 128 * 1024 * 1024,
+        });
+    } catch (error) {
+        throw Error('git ' + args.join(' ') + ': ' + (error.code || error.stderr?.toString().trim() || error.message));
+    }
 }
 
 function snapshot(revision, work) {
@@ -42,9 +51,7 @@ function snapshot(revision, work) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const fd = fs.openSync(file, 'wx', parseInt(mode, 8));
         try {
-            execFileSync('git', ['--no-replace-objects', 'cat-file', 'blob', oid], {
-                env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, stdio: ['ignore', fd, 'pipe'],
-            });
+            runGit(['cat-file', 'blob', oid], fd);
         } finally {
             fs.closeSync(fd);
         }
@@ -71,24 +78,43 @@ function phase(work, manifest, ticket, live, grading) {
         timeout: timeoutMs, killSignal: 'SIGKILL', stdio: ['pipe', 'ignore', 'ignore'],
         input: grading ? '' : ticket.brief,
     };
+    const logs = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-log-'));
     let result;
+    let fd;
     try {
+        fd = fs.openSync(path.join(logs, 'stderr'), 'wx+');
+        options.stdio[2] = fd;
         result = spawnSync('docker', args, options);
     } finally {
         const cleanup = spawnSync('docker', ['rm', '-f', '-v', name], {
             timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
         });
-        if (cleanup.error || cleanup.status !== 0 || cleanup.stderr.trim()) {
-            const failure = result?.error?.message ?? 'Docker exited ' + result?.status;
-            const detail = cleanup.error?.message || cleanup.stderr.trim() || 'exit ' + cleanup.status;
-            throw Error(failure + ', cleanup failed: ' + detail);
+        try {
+            const absent = result?.error?.code === 'ETIMEDOUT' && !cleanup.error &&
+                /^Error(?: response from daemon)?: No such container: /.test(cleanup.stderr.trim()) &&
+                cleanup.stderr.trim().endsWith(name);
+            const failed = !absent && (cleanup.error || cleanup.status !== 0 || cleanup.stderr.trim());
+            if (failed || result?.error || result?.status !== 0 && !(grading && result?.status === 1)) {
+                const tail = Buffer.alloc(1024);
+                const size = fs.fstatSync(fd).size;
+                const count = fs.readSync(fd, tail, 0, tail.length, Math.max(0, size - tail.length));
+                const reason = result?.error?.message ?? 'Docker exited ' + result?.status;
+                result.diagnostic = reason + ': ' + tail.toString('utf8', 0, count).trim();
+                if (failed) {
+                    const detail = cleanup.error?.message || cleanup.stderr.trim() || 'exit ' + cleanup.status;
+                    throw Error(result.diagnostic + ', cleanup failed: ' + detail);
+                }
+            }
+        } finally {
+            if (fd !== undefined) fs.closeSync(fd);
+            fs.rmSync(logs, { recursive: true, force: true });
         }
     }
     if (result.error?.code === 'ETIMEDOUT') return 'timeout';
     if (result.error) throw result.error;
     if (result.status === 0) return 'pass';
     if (grading && result.status === 1) return 'fail';
-    throw Error('Docker exited ' + result.status);
+    throw Error(result.diagnostic);
 }
 
 function attempt(manifest, ticket, live) {
@@ -114,7 +140,7 @@ function attempt(manifest, ticket, live) {
     } catch (error) {
         record.outcome = 'error';
         record.phase = stage;
-        record.diagnostic = error.message;
+        record.diagnostic = stage === 'export' ? revision + ': ' + error.message : error.message;
     } finally {
         try {
             if (work) fs.rmSync(work, { recursive: true, force: true });
@@ -146,7 +172,7 @@ function readManifest(file) {
         argv.every(arg => typeof arg === 'string' && !arg.includes('\0')), 'argv');
     check(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, 'timeoutMs');
     check(Array.isArray(tickets) && tickets.length, 'tickets');
-    const root = fs.realpathSync(git('rev-parse', '--show-toplevel').toString().replace(/\n$/, ''));
+    const root = fs.realpathSync.native(git('rev-parse', '--show-toplevel').toString().replace(/\n$/, ''));
     const hashLength = git('rev-parse', '--show-object-format').toString().trim() === 'sha256' ? 64 : 40;
     const ids = new Set();
     for (const ticket of tickets) {
@@ -161,7 +187,7 @@ function readManifest(file) {
         }
         if ('cost' in ticket) check(Number.isFinite(ticket.cost) && ticket.cost >= 0, id + ' cost');
         check(nonblank(grader), id + ' grader');
-        const source = fs.realpathSync(path.resolve(path.dirname(file), grader));
+        const source = fs.realpathSync.native(path.resolve(path.dirname(file), grader));
         check(!source.startsWith(root + path.sep) && !/[,"\r\n]/.test(source) && fs.statSync(source).isFile(),
             id + ' external grader');
         fs.accessSync(source, fs.constants.R_OK);

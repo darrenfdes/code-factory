@@ -27,3 +27,4 @@ PASS  B2  Expand scope
 PASS  B3  Alter hooks or existing command implementations
 ```
 - Opened draft PR #4 on Status #3 and recorded metrics. Next run independent reviews.
+- Review round 1 fixed canonical grader paths, bounded Git operations, Docker diagnostics and timeout classification. Scoped cleanup assertions to this fixture and verified summary repeatability. Eight tests and all nine metrics passed.
