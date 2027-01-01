@@ -1,0 +1,235 @@
+const fs = require('node:fs')
+const { execFileSync } = require('node:child_process')
+
+function probe(tool, ...args) {
+  try {
+    return execFileSync(tool, args, {
+      encoding: 'utf8', timeout: 10000, maxBuffer: 8 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' },
+    })
+  } catch (error) {
+    if (!error.code && error.status === undefined) throw error
+    return null
+  }
+}
+
+function parse(raw) {
+  try {
+    return JSON.parse(raw)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    return null
+  }
+}
+
+const git = (...args) => probe('git', ...args)
+const validPath = p => /^[\w.@+/-]+$/.test(p) && !p.split('/').some(s => !s || s === '.' || s === '..')
+
+function tickets() {
+  const rows = new Map()
+  for (const effort of fs.readdirSync('.scratch')) {
+    const dir = '.scratch/' + effort + '/issues'
+    if (!fs.existsSync(dir)) continue
+    for (const name of fs.readdirSync(dir)) {
+      const number = name.match(/^(\d{2,})-.+\.md$/)?.[1]
+      if (!number) continue
+      const id = effort + '-' + number
+      const file = dir + '/' + name
+      const body = fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+      const header = body.split(/^#/m)[0].split('\n')
+      function field(key) {
+        const lines = header.filter(line => line.startsWith(key + ':'))
+        return lines.length > 1 ? '?' : lines[0]?.slice(key.length + 1).trim() || ''
+      }
+      const list = key => field(key) ? field(key).split(',').map(s => s.trim()) : []
+      const criteria = body.split(/^## Acceptance criteria[ \t]*$/m)[1]?.split(/^## /m)[0]
+      if (rows.has(id)) {
+        rows.get(id).status = 'duplicate'
+        continue
+      }
+      rows.set(id, {
+        id, file, status: field('Status'), paths: list('Paths'),
+        ready: /^[-*] \[ \] \S/m.test(criteria || ''),
+        deps: list('Blocked by').map(n => effort + '-' + n),
+      })
+    }
+  }
+  return rows
+}
+
+function classify(row, busy) {
+  if (row.status === 'duplicate') return 'unknown (duplicate ticket)'
+  if (row.status === 'resolved') return 'resolved'
+  if (row.status === 'ready-for-human') return 'waiting for human'
+  if (busy) return 'claimed'
+  if (row.status === 'claimed') return 'claimed (ownership unknown)'
+  if (row.status !== 'ready-for-agent' || !row.ready) return 'blocked (check status and criteria)'
+  return row.blockers.length ? 'blocked' : 'ready'
+}
+
+function overlaps(a, b) {
+  return a.some(x => b.some(y => x === y || x.startsWith(y + '/') || y.startsWith(x + '/')))
+}
+
+const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+function validOid(s) {
+  return typeof s === 'string' && oid.test(s) && !/^0+$/.test(s)
+}
+
+function origin() {
+  const raw = git('ls-remote', '--heads', 'origin', 'master', 'factory-sessions', 'agent/*')
+  if (!raw?.endsWith('\n')) return null
+  const refs = new Map()
+  for (const line of raw.slice(0, -1).split('\n')) {
+    const [sha, ref, ...extra] = line.split('\t')
+    if (!validOid(sha) || extra.length || !ref?.startsWith('refs/heads/')) return null
+    const name = ref.slice(11)
+    if (refs.has(name) || /[\s~^:?*\\\[\x00-\x1f]|\.\.|\/\/|@\{|\/\.|[/.]$|\.lock(\/|$)/.test(name)) return null
+    refs.set(name, sha)
+  }
+  return refs.has('master') ? refs : null
+}
+
+function worktrees() {
+  const raw = git('worktree', 'list', '--porcelain', '-z')
+  if (!raw?.endsWith('\0\0')) return null
+  const trees = new Map()
+  for (const record of raw.slice(0, -2).split('\0\0')) {
+    const [path, head, branch, ...rest] = record.split('\0')
+    if (!/^worktree .+$/s.test(path)) return null
+    if (head === 'bare' && !branch) continue
+    if (!head?.startsWith('HEAD ') || !validOid(head.slice(5))) return null
+    if (!rest.every(s => /^(locked|prunable)( |$)/.test(s))) return null
+    if (branch === 'detached') continue
+    if (!branch?.startsWith('branch refs/heads/') || branch.length === 18) return null
+    if (trees.has(branch.slice(18))) return null
+    trees.set(branch.slice(18), { path, sha: head.slice(5), prunable: rest.some(s => s.startsWith('prunable')) })
+  }
+  return trees
+}
+
+function pullRequests() {
+  const prs = parse(probe('gh', 'pr', 'list', '--state', 'open', '--limit', '100',
+    '--json', 'number,headRefName,headRefOid,statusCheckRollup,isCrossRepository'))
+  if (!Array.isArray(prs) || prs.length >= 100) return null
+  if (!prs.every(p => p && Number.isSafeInteger(p.number) && p.number > 0 && validOid(p.headRefOid)
+    && typeof p.headRefName === 'string' && p.headRefName)) return null
+  return prs
+}
+
+function check(c) {
+  if (c?.__typename === 'StatusContext' && typeof c.context === 'string' && c.context) {
+    if (c.state === 'SUCCESS') return 'passing'
+    if (['ERROR', 'FAILURE'].includes(c.state)) return 'failing'
+    if (['PENDING', 'EXPECTED'].includes(c.state)) return 'pending'
+  }
+  if (c?.__typename !== 'CheckRun' || typeof c.name !== 'string' || !c.name) return 'unknown'
+  if (c.status === 'COMPLETED') {
+    if (['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion)) return 'passing'
+    if (['FAILURE', 'ACTION_REQUIRED', 'CANCELLED', 'TIMED_OUT', 'STALE', 'STARTUP_FAILURE'].includes(c.conclusion))
+      return 'failing'
+  }
+  if (['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED'].includes(c.status)
+      && (c.conclusion === null || c.conclusion === '')) return 'pending'
+  return 'unknown'
+}
+
+function checks(pr, sha) {
+  const rollup = pr.statusCheckRollup
+  if (pr.isCrossRepository !== false || sha !== pr.headRefOid || !Array.isArray(rollup) || !rollup.length) return 'unknown'
+  const results = rollup.map(check)
+  return ['unknown', 'failing', 'pending', 'passing'].find(result => results.includes(result))
+}
+
+function branches(source, id) {
+  return [...(source?.keys() || [])].filter(name => name.replace(/-p\d+$/, '') === 'agent/' + id)
+}
+
+const validResource = (r) => /^[\w.:+-]+$/.test(r)
+const listOf = (list, check) =>
+  Array.isArray(list) && list.every((s) => typeof s === 'string' && check(s))
+function readClaims(sha) {
+  if (!sha) return new Map()
+  const state = parse(git('show', sha + ':claims.json'))
+  if (
+    state?.version !== 1 ||
+    !state.claims ||
+    typeof state.claims !== 'object' ||
+    Array.isArray(state.claims)
+  )
+    return null
+  for (const [id, r] of Object.entries(state.claims)) {
+    if (
+      !/^[a-zA-Z0-9][a-zA-Z0-9_-]*-\d{2,}$/.test(id) ||
+      !r ||
+      !['active', 'paused', 'handoff', 'released'].includes(r.state) ||
+      !Number.isSafeInteger(r.heartbeat) ||
+      !Number.isSafeInteger(r.started) ||
+      !Number.isInteger(r.port) ||
+      r.port < 1024 ||
+      r.port > 65535 ||
+      typeof r.session !== 'string' || !/^[a-f0-9]{64}$/.test(r.session) ||
+      !listOf(r.paths, validPath) ||
+      !listOf(r.resources, validResource) ||
+      !listOf(r.heads, validOid) ||
+      !r.heads.length ||
+      ![r.owner, r.host, r.note, r.database].every((s) => typeof s === 'string') ||
+      !/^factory_[a-f0-9]{16}$/.test(r.database)
+    )
+      return null
+  }
+  return new Map(Object.entries(state.claims))
+}
+
+function reservation(row, claim, names, refs) {
+  if (!claim || row.status === 'resolved') return
+  row.notes.push(claim.state)
+  if (claim.state === 'released') return
+  row.paths.push(...claim.paths)
+  const matches = names.length === claim.heads.length && claim.heads.every((sha, i) =>
+    refs.get('agent/' + row.id + (i ? '-p' + (i + 1) : '')) === sha)
+  const age = Date.now() - claim.heartbeat
+  if (!matches || (claim.state === 'active' && (age < 0 || age >= 30 * 60 * 1000)))
+    row.notes.push('freshness unknown')
+  else if (claim.state === 'active') row.notes.push('fresh')
+}
+
+const rows = tickets()
+const refs = origin()
+const claims = refs && readClaims(refs.get('factory-sessions'))
+const trees = worktrees()
+const prs = pullRequests()
+for (const row of rows.values()) {
+  row.blockers = row.deps.filter(id => rows.get(id)?.status !== 'resolved')
+    .map(id => id + (rows.has(id) ? ' unresolved' : ' missing'))
+  const names = branches(refs, row.id)
+  const claim = claims?.get(row.id)
+  row.state = classify(row, claim ? claim.state !== 'released' : claims && names.length)
+  row.busy = row.status !== 'resolved' && (row.state.startsWith('claimed') || row.state === 'waiting for human')
+  row.notes = []
+  reservation(row, claim, names, refs)
+  if (!claims) row.notes.push('ownership unknown')
+  if (!refs) row.notes.push('origin unknown')
+  if (!refs || git('show', refs.get('master') + ':' + row.file) !== fs.readFileSync(row.file, 'utf8'))
+    row.notes.push('master unknown')
+  if (!trees) row.notes.push('worktrees unknown')
+  for (const name of branches(trees, row.id)) {
+    const tree = trees.get(name)
+    row.notes.push(tree.path + (!tree.prunable && tree.sha === refs?.get(name) ? '' : ' head unknown'))
+  }
+  if (!prs) row.notes.push('PR checks unknown')
+  for (const pr of prs || []) {
+    if (pr.headRefName.replace(/-p\d+$/, '') === 'agent/' + row.id)
+      row.notes.push('PR #' + pr.number + ' checks ' + checks(pr, refs?.get(pr.headRefName)))
+  }
+}
+for (const id of [...rows.keys()].sort()) {
+  const row = rows.get(id)
+  if (!row.paths.length || !row.paths.every(validPath)) row.notes.push('scope unknown')
+  for (const other of rows.values()) {
+    if (other !== row && (other.busy || other.state === 'ready') && overlaps(row.paths, other.paths))
+      row.notes.push('overlap ' + other.id)
+  }
+  console.log([id, row.state, ...row.blockers, ...row.notes].join(' '))
+}

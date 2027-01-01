@@ -82,3 +82,13 @@ The issue tracker and triage label conventions follow [mattpocock/skills](https:
 ## License
 
 [MIT](LICENSE)
+
+## Choosing parallel work
+
+Run `./factory status` from the repository root. Each row starts with the local ticket ID and state. A ready ticket needs an unchecked acceptance criterion and resolved dependencies in its effort. Missing and unresolved blockers follow the state. Resolved and waiting-for-human tickets keep their labels even when a branch survives.
+
+Declare scope in the ticket header with `Paths: src/lib, docs/agents`. Use repository-relative paths without trailing slashes or globs. The queue flags equal or nested paths across ready and busy tickets, including reservation paths. Missing or invalid declarations show `scope unknown`. Check those scopes manually before choosing parallel work.
+
+Status reads live origin heads and compares local ticket content with the advertised master. It uses local Git objects only. Missing objects and changed tickets show `master unknown`. An agent branch or stacked slice claims work unless a version 1 factory-sessions record overrides it. Released records clear ownership. Active, paused and handoff records reserve work even when heads disagree or an active heartbeat is at least 30 minutes old. Those cases show `freshness unknown`. An unreadable advertised registry makes ownership unknown.
+
+Linked worktrees show local activity. Open PR checks require matching origin heads and complete check data. A full page of 100 PRs leaves checks unknown. Failed or incomplete probes also show unknown. Status runs read-only Git and GitHub queries, skips lazy fetching and leaves parallel selection to you.

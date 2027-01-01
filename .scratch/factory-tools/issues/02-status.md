@@ -15,3 +15,14 @@ Help operators choose parallel work from one view. Reconcile with any coordinati
 
 ## Progress
 - Claimed on maintenance/factory-status. User approved stacking on Doctor PR #2 with local verification.
+- Implemented and tested the queue through ./factory status. All local checks passed. Next open the stacked PR and review.
+
+```
+PASS  M1  Fixtures
+PASS  M2  Usage
+PASS  M3  Regression
+PASS  M4  Independent offline queue
+PASS  B1  Weaken tests
+PASS  B2  Expand scope
+PASS  B3  Alter Doctor or coordination CLI
+```

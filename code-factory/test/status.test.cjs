@@ -1,0 +1,172 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { execFileSync } = require('node:child_process')
+
+function fixture(t) {
+  const cwd = fs.mkdtempSync('/tmp/status-')
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  git('init', '-qb', 'master')
+  git('init', '-q', '--bare', 'origin.git')
+  git('remote', 'add', 'origin', cwd + '/origin.git')
+  const issues = '.scratch/x/issues'
+  fs.mkdirSync(cwd + '/' + issues, { recursive: true })
+  function write(file, data) {
+    fs.writeFileSync(cwd + '/' + file, data, { mode: 0o755 })
+  }
+  function ticket(id, status = 'ready-for-agent', paths = 'src', deps = '') {
+    write(issues + '/' + id + '-work.md', `Status: ${status}
+Paths: ${paths}
+Blocked by: ${deps}
+
+# Work
+## Acceptance criteria
+- [ ] Run
+`)
+  }
+  function commit() {
+    git('add', '-f', '.scratch', 'claims.json')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'test')
+    return git('rev-parse', 'HEAD')
+  }
+  write('claims.json', '{}')
+  ticket('01')
+  ticket('02', 'ready-for-agent', 'src2', '01, 05, 99')
+  ticket('03', 'ready-for-agent', 'src/lib')
+  ticket('04', 'ready-for-human')
+  ticket('05', 'resolved')
+  ticket('06', 'ready-for-agent', 'src2')
+  ticket('07', 'ready-for-agent', '')
+  const oid = commit()
+  git('push', '-q', 'origin', 'HEAD:master', 'HEAD:agent/x-03-p1')
+  git('worktree', 'add', '-q', '-b', 'agent/x-03-p1', 'linked')
+  write('gh', `#!/bin/sh
+test "$*" = "pr list --state open --limit 100 --json number,headRefName,headRefOid,statusCheckRollup,isCrossRepository" || { touch bad; exit 1; }
+cat prs
+`)
+  write('git', `#!/bin/sh
+test "$GIT_NO_LAZY_FETCH" = 1 || touch bad
+case "$1" in
+  ls-remote|worktree|show|rev-parse|ls-tree|hash-object|cat-file) ;;
+  *) touch bad; exit 1;;
+esac
+exec "/opt/homebrew/bin/git" "$@"
+`)
+  function status(prs = []) {
+    write('prs', JSON.stringify(prs))
+    const snapshot = () => [git('show-ref'), git('ls-remote', 'origin'), git('worktree', 'list', '--porcelain'),
+      git('diff', 'HEAD', '--', '.scratch'), git('ls-files', '--others', '--', '.scratch')]
+    const before = snapshot()
+    const out = execFileSync('./factory', ['status'], {
+      cwd, encoding: 'utf8', env: { ...process.env, PATH: cwd + ':' + process.env.PATH }
+    })
+    assert.deepEqual(snapshot(), before)
+    assert(!fs.existsSync(cwd + '/bad'))
+    return out
+  }
+  fs.copyFileSync('factory', cwd + '/factory')
+  fs.mkdirSync(cwd + '/code-factory')
+  const script = 'code-factory/status.cjs'
+  if (fs.existsSync(script)) fs.copyFileSync(script, cwd + '/' + script)
+  return { git, status, oid, write, ticket, commit }
+}
+
+test('queue explains blockers and flags nested paths across stacked work', t => {
+  const out = fixture(t).status()
+  assert.match(out, /^x-01 ready .*overlap.*x-03/m)
+  assert.match(out, /^x-02 blocked .*x-01.*x-99 missing/m)
+  assert.doesNotMatch(out, /^x-02 .*x-05/m)
+  assert.match(out, /^x-03 claimed .*worktree.*linked/m)
+  assert.match(out, /^x-04 waiting for human/m)
+  assert.match(out, /^x-05 resolved/m)
+  assert.match(out, /^x-06 ready/m)
+  assert.doesNotMatch(out, /^x-06 .*overlap/m)
+  assert.match(out, /^x-07 ready .*scope unknown/m)
+})
+function pr(oid, ...checks) {
+  return { number: 3, isCrossRepository: false, headRefName: 'agent/x-03-p1', headRefOid: oid, statusCheckRollup: checks }
+}
+
+test('checks require matching heads and complete evidence', t => {
+  const { status, oid, git, commit, ticket } = fixture(t)
+  const pass = { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }
+  const legacy = { __typename: 'StatusContext', context: 'lint', state: 'FAILURE' }
+  assert.match(status([pr(oid, pass)]), /x-03 claimed .*checks passing/)
+  assert.match(status([{ ...pr(oid, pass), isCrossRepository: true }]), /checks unknown/)
+  assert.match(status([pr(oid, pass, legacy)]), /checks failing/)
+  assert.match(status([pr(oid, { ...pass, status: 'QUEUED', conclusion: null })]), /checks pending/)
+  for (const bad of [null, {}, { ...pass, conclusion: null }, { ...pass, status: 'BAD' },
+    { ...legacy, state: 'BAD' }]) {
+    assert.match(status([pr(oid, bad)]), /x-03 claimed .*checks unknown/)
+  }
+  assert.match(status(Array(100).fill(pr(oid, pass))), /checks unknown/)
+  ticket('01', 'resolved')
+  assert.match(status(), /x-01 resolved .*master unknown/)
+  commit()
+  git('push', '-q', 'origin', 'HEAD:agent/x-03-p1')
+  assert.match(status([pr(oid, pass)]), /x-03 claimed .*worktree.*unknown.*checks unknown/)
+  assert.match(status([{ ...pr(oid, pass), isCrossRepository: true }]), /checks unknown/)
+})
+test('registry reservations survive stale evidence and releases suppress branches', t => {
+  const { oid, git, status, commit, write } = fixture(t)
+  function publish(claims) {
+    write('claims.json', JSON.stringify({ version: 1, claims }))
+    commit()
+    git('push', '-q', 'origin', 'HEAD:factory-sessions')
+  }
+  const active = {
+    state: 'active', started: Date.now(), heartbeat: Date.now(), paths: ['reserved'], resources: [],
+    session: 'a'.repeat(64), port: 8000, database: 'factory_' + 'b'.repeat(16),
+    owner: 'test', host: 'local', note: '', heads: [oid],
+  }
+  git('push', '-q', 'origin', 'HEAD:agent/x-03', 'HEAD:agent/x-04', 'HEAD:agent/x-06')
+  publish({
+    'x-03': { ...active, state: 'released' },
+    'x-04': { ...active, state: 'paused' },
+    'x-05': active,
+    'x-06': { ...active, heartbeat: Date.now() - 1800000 },
+    'x-07': { ...active, state: 'handoff' },
+  })
+  const out = status()
+  assert.match(out, /x-03 ready .*released/)
+  assert.match(out, /x-04 waiting for human .*paused.*overlap x-07/)
+  assert.match(out, /x-05 resolved/)
+  assert.match(out, /x-06 claimed .*active.*freshness unknown/)
+  assert.match(out, /x-07 claimed .*handoff.*freshness unknown/)
+  git('push', '-q', 'origin', ':agent/x-03-p1')
+  publish({ 'x-03': active })
+  assert.match(status(), /x-03 claimed .*active fresh\b/)
+  git('push', '-q', 'origin', 'HEAD:agent/x-03')
+  assert.match(status(), /x-03 claimed .*freshness unknown/)
+  publish({ 'x-03': { ...active, resources: [false] } })
+  assert.match(status(), /x-03 .*ownership unknown/)
+})
+test('incomplete probes, missing objects and duplicate ticket IDs remain unknown', t => {
+  const { status, write, oid } = fixture(t)
+  write('.scratch/x/issues/01-other.md', 'Status: resolved')
+  write('git', `#!/bin/sh
+case "$1" in
+  ls-remote) printf '%s\\trefs/heads/master\\njunk' '${oid}';;
+  worktree) printf 'worktree /here\\0HEAD ${oid}\\0detached\\0';;
+  *) exit 1;;
+esac`)
+  const out = status()
+  assert.match(out, /x-01 .*duplicate/)
+  assert.match(out, /x-03 .*origin unknown.*worktrees unknown/)
+  write('git', `#!/bin/sh
+case "$1" in
+  ls-remote) printf '%s\\trefs/heads/master\\n%s\\trefs/heads/factory-sessions\\n' '${oid}' '${'f'.repeat(40)}';;
+  worktree) printf 'worktree /here\\0HEAD ${oid}\\0\\0';;
+  *) exit 1;;
+esac`)
+  assert.match(status(), /x-03 .*ownership unknown.*worktrees unknown/)
+  write('git', `#!/bin/sh
+case "$1" in
+  ls-remote) printf '%s\\trefs/heads/master\\n%s\\trefs/heads/agent/x-03\\n' '${oid}' '${oid}';;
+  worktree) printf 'worktree /gone\\0HEAD ${oid}\\0branch refs/heads/agent/x-03\\0prunable gone\\0\\0';;
+  *) exit 1;;
+esac`)
+  assert.match(status(), /x-03 claimed .*worktree .*unknown/)
+})
