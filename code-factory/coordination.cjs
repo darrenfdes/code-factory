@@ -188,34 +188,41 @@ function snapshot() {
   return { refs, base, rev, claims, all, rows }
 }
 
-// Code already accepted by the pre-push hook, by branch, tree and parents.
+// Code already accepted by the pre-push hooks, by branch, tree and parents.
 const checked = new Set()
-function hasPushHook() {
-  try {
-    fs.accessSync(g('rev-parse', '--git-path', 'hooks/pre-push'), fs.constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
-// The hook can take minutes and the registry moves meanwhile, so run it apart
-// from the leased write. False means: read the registry again, then publish.
+// Hooks can take minutes, so they run in a dry run, apart from the leased write.
+// Git decides which hooks exist: they can be files or configuration.
+// False means something moved: read the registry again, then publish.
 function checkCode(s, [name, sha]) {
+  // Accepted risk: a message-only amend made while the hook runs is not re-checked.
   const key = name + ' ' + g('show', '-s', '--format=%T %P', sha)
-  if (checked.has(key) || !hasPushHook()) return true
+  if (checked.has(key)) return true
+  let failure
   try {
     g('push', '--dry-run', 'origin', sha + ':refs/heads/' + name)
   } catch (error) {
-    if (remoteRefs().get(name) === s.refs.get(name)) throw error
+    failure = error
+  }
+  let now
+  try {
+    now = remoteRefs()
+  } catch (probe) {
+    fail((failure ? failure.message + '. Publication uncertain: ' : '') + probe.message)
+  }
+  if (failure) {
+    if (now.get(name) === s.refs.get(name)) throw failure
     return false // another session pushed this branch first
   }
   checked.add(key)
-  return false
+  return ['master', registry, name].every((ref) => now.get(ref) === s.refs.get(ref))
 }
 
 // Even two heartbeats in the same millisecond need distinct commit IDs.
 function publish(s, id, update) {
-  if (update && !checkCode(s, update)) return false
+  if (update) {
+    if (!checkCode(s, update)) return false
+    s.claims[id].heartbeat = Date.now() // the hooks may have taken minutes
+  }
   const blob = git(
     ['hash-object', '-w', '--stdin'],
     undefined,
@@ -238,7 +245,7 @@ function publish(s, id, update) {
     g(
       'push',
       '--atomic',
-      // checkCode ran the pre-push hook. A registry-only push carries no code.
+      // checkCode ran the pre-push hooks. A registry-only push carries no code.
       '--no-verify',
       ...leases,
       'origin',

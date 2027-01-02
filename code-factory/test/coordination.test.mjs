@@ -628,6 +628,34 @@ ${git_} update-ref refs/heads/factory-sessions $(${git_} commit-tree "$tip^{tree
   assert.equal(readFileSync(count, 'utf8'), 'run\n')
 })
 
+test('a hook rejection publishes nothing', async t => {
+  const { a, origin, first } = fixture(t)
+  const hook = join(a, '.git/hooks/pre-push')
+  const reject = () => writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  const refs = () => git(origin, 'show-ref')
+  reject()
+  let before = refs()
+  await assert.rejects(first(next), /failed to push/)
+  assert.equal(refs(), before)
+  rmSync(hook)
+  const { worktree: w } = await first(['claim', 'demo-06'])
+  reject()
+  commitFile(w, 'one.txt')
+  before = refs()
+  await assert.rejects(first(['checkpoint'], w), /failed to push/)
+  assert.equal(refs(), before)
+})
+
+const [major, minor] = execFileSync('git', ['version'], { encoding: 'utf8' }).match(/\d+/g).map(Number)
+test('a hook defined in Git configuration is not skipped', { skip: major === 2 && minor < 54 && 'needs Git 2.54' }, async t => {
+  const { a, origin, first } = fixture(t)
+  git(a, 'config', 'hook.gate.command', 'exit 1')
+  git(a, 'config', 'hook.gate.event', 'pre-push')
+  const before = git(origin, 'show-ref')
+  await assert.rejects(first(next), /failed to push/)
+  assert.equal(git(origin, 'show-ref'), before)
+})
+
 test('race', async (t) => {
   const { origin, first, second } = fixture(t)
   const results = await Promise.all([first(next), second(next)])

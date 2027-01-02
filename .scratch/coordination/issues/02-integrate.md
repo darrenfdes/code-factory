@@ -33,3 +33,4 @@ PASS  B3  Alter guards, setup internals or Replay
 - Review round 2 fixes: bare Status reads fields below the title and treats wontfix as closed, hook messages survive, merge-only edits no longer count as merged, and skipped, stale and resumed-on-merged cases now say so. 50 Node tests, 8 Replay and 345 hook checks passed. M1-M5 and B1 pass. Next final review.
 - Final review found one gap: the 30 second Git limit cut off slow project hooks. Fixed with a regression test, beyond the two-round review budget. Next targeted review.
 - The targeted review found that a heartbeat during a slow hook re-ran the hook. The hook now runs before the leased write, with a regression test. 52 Node tests and 345 hook checks passed. Next confirm by review.
+- Review found config-defined hooks were skipped. Git now runs whatever hooks exist, with rejection tests. 54 Node tests, 8 Replay and 345 hook checks passed. Next final confirmation.
