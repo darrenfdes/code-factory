@@ -2,6 +2,15 @@
 
 Humans steer: they write specs, review and merge. Agents execute: they plan, implement, verify and open draft PRs. The `ship-ticket` skill holds the steps; this file holds the rules that apply around them.
 
+## Coordinated ticket work
+
+For coordinated projects this procedure supersedes ship-ticket steps 1–2 and direct pushes in ship-ticket and plan-feature. Only the CLI may update the shared `factory-sessions` branch. [Set up a session](../operating.md#running-several-at-once) with a private `FACTORY_SESSION` UUID and a public `FACTORY_AGENT_NAME`.
+
+1. Run `./factory status --live`. Use `./factory claim effort-02` for a requested ticket or explicit map order. Otherwise run `./factory claim --next effort`. Stop if ownership is uncertain or origin is unavailable.
+2. Enter the returned worktree. Read the ticket, Progress, checkpoint note and existing plan. Install dependencies per ship-ticket and continue from the recorded step. Start `./factory heartbeat --watch` in another terminal with the same session credential. Stop work on ownership errors.
+3. Commit, then run `./factory checkpoint "done / next / blockers"` for each required push. Publish each slice before starting the next. Use explicit `--head <agent-branch>` for draft PRs. Each checkpoint must fast-forward.
+4. Stop the watcher before pausing for review or handing off. Keep the reservation through merge. Use takeover after handoff or after confirming that a stale owner stopped.
+
 ## Agent sessions
 
 You are in an **agent session** when the checkout is on an `agent/*` branch, or `FACTORY_AGENT=1` is set. The limits below bind agent sessions only. In any other session a human is driving, and may ask you to do these things.
@@ -12,7 +21,7 @@ At the start of an agent session, and after your context is compacted, read the 
 
 | Area | In an agent session |
 | --- | --- |
-| Branches | Commit and push only to your own `agent/*` branches. Use `--force-with-lease` if you must rewrite one. |
+| Branches | Commit only on your own `agent/*` branches. Publish coordinated work through the CLI. |
 | Pull requests | Open drafts, based on `master` or on the `agent/*` slice below. Mark one ready only when `ship-ticket` step 10 says so. |
 | Approval and merge | The human does both. |
 | `scenarios/` | A holdout that grades your work: only its README is readable. |
@@ -33,7 +42,7 @@ A ticket is `.scratch/<effort>/issues/<NN>-<slug>.md`.
 | State | Means |
 | --- | --- |
 | Agent-ready | `Status: ready-for-agent`, every `Blocked by:` ticket is `resolved`, and `## Acceptance criteria` has checkable bullets |
-| Claimed | The branch `agent/<effort>-<NN>` exists on origin. The branch is the claim; `Status: claimed` on it is the record |
+| Claimed | The registry reserves the ticket. The first claim creates `agent/<effort>-<NN>` with `Status: claimed`. An unmanaged branch also reserves work. |
 | Planned | `.scratch/<effort>/plans/<NN>/` has a committed `plan.md` and `success.sh` |
 | Handed back | `Status: ready-for-human`, with the reason in `## Progress` |
 | Resolved | `Status: resolved` on `master`. The last slice's PR carries the change, so it takes effect when the human merges |

@@ -15,3 +15,15 @@ Finish the existing coordination implementation on current master. Reuse ticket 
 
 ## Progress
 - Claimed on a dedicated maintenance branch from 14b0442. Original ticket 01 was completed locally before the root CLI landed.
+- Integrated all commands. Fixed a fixture after switching to the orphan registry and restored Status ordering. All 15 coordination cases passed. Doctor and eight Status tests passed. Live origin diagnostics and live Status succeeded. The three separate factory suites passed 332, 78 and 24 checks, role sync passed, and all eight Replay tests passed using cached public.ecr.aws/supabase/storage-api:v1.82.1 with an overridden shell entrypoint. All regression commands exited 0 with no skips. Next open the draft and review.
+
+```
+PASS  M1  Original test integrity and executed integration cases
+PASS  M2  Single discoverable entry point
+PASS  M3  Existing setup and queue contracts
+PASS  M4  Current operating instructions
+PASS  M5  Independent installed bare-origin smoke
+PASS  B1  Delete, skip or thin existing tests
+PASS  B2  Change unrelated files
+PASS  B3  Alter guards, setup internals or Replay
+```

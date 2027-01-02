@@ -1,0 +1,361 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const cli = './factory'
+const env = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_AUTHOR_NAME: 'tester',
+  GIT_COMMITTER_NAME: 'tester',
+  GIT_AUTHOR_EMAIL: 'a@example.org',
+  GIT_COMMITTER_EMAIL: 'a@example.org',
+}
+const git = (cwd, ...args) =>
+  execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trim()
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'factory test '))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const origin = join(dir, 'origin'),
+    a = join(dir, 'a'),
+    b = join(dir, 'b')
+  git(dir, 'init', '--bare', '-b', 'master', origin)
+  git(dir, 'clone', origin, a)
+  mkdirSync(join(a, '.scratch/demo/issues'), { recursive: true })
+  mkdirSync(join(a, 'code-factory'))
+  for (const file of ['factory', 'code-factory/status.cjs', 'code-factory/coordination.cjs'])
+    copyFileSync(resolve(file), join(a, file))
+  const tickets = [
+    'Blocked by: 09',
+    'Paths: src/ui\nResources: db',
+    'Paths: src/ui/a',
+    'Resources: db',
+    'Paths: lib',
+    'Paths: api',
+    'Blocked by: 07',
+    'Blocked by: 02\nPaths: misc',
+  ]
+  tickets.forEach((fields, i) =>
+    writeFileSync(
+      join(a, '.scratch/demo/issues/0' + (i + 1) + '-task.md'),
+      'Status: ready-for-agent\n' + fields + '\n\n# Work\n## Acceptance criteria\n- [ ] test\n'
+    )
+  )
+  git(a, 'add', '.')
+  git(a, 'commit', '-m', 'tickets')
+  git(a, 'push', 'origin', 'master', 'HEAD:refs/heads/agent/demo-05')
+  git(dir, 'clone', origin, b)
+  const session = (cwd, name) => {
+    const token = randomUUID()
+    const command = async (args, at = cwd) => {
+      // Editing the orphan registry removes the CLI. Use the other installed clone in that case.
+      const executable = existsSync(join(at, cli)) ? cli : join(b, cli)
+      const { stdout } = await promisify(execFile)(executable, args[0] === 'run' ? args : [...args, '--json'], {
+        cwd: at,
+        env: { ...env, FACTORY_SESSION: token, FACTORY_AGENT_NAME: name },
+      })
+      return JSON.parse(stdout)
+    }
+    command.token = token
+    return command
+  }
+  return { origin, a, b, first: session(a, 'Codex'), second: session(b, 'Cursor'), session }
+}
+const next = ['claim', '--next', 'demo']
+
+const invoke = (cwd, ...args) => execFileSync(cli, args, { cwd, env, encoding: 'utf8', stdio: 'pipe' })
+
+test('installed', async (t) => {
+  const { a, first, origin } = fixture(t)
+  assert.match(invoke(a, '--help'), /claim --next/)
+  const refs = git(origin, 'show-ref')
+  for (const args of [['claim', '--next', '--watch'], ['claim', 'demo-02', 'extra'], ['takeover', '--next']])
+    await assert.rejects(first(args), /Usage/)
+  assert.equal(git(origin, 'show-ref'), refs)
+  const r = await first(['claim', 'demo-02'])
+  assert.equal(git(origin, 'rev-parse', 'agent/demo-02'), git(r.worktree, 'rev-parse', 'HEAD'))
+  assert.match(invoke(r.worktree, 'help'), /heartbeat --watch/)
+})
+
+test('queue', async (t) => {
+  const { first, second, b } = fixture(t)
+  await first(next)
+  const snapshot = () => ['show-ref', 'count-objects', 'status'].map(command => git(b, command))
+  const before = snapshot()
+  assert.match(invoke(b, 'status'), /ownership unknown/)
+  assert.deepEqual(snapshot(), before)
+  const rows = await second(['status'])
+  assert.deepEqual(rows, await first(['status']))
+  assert.equal(rows[1].owner, 'Codex')
+  assert.ok(rows[1].heartbeat)
+  assert.equal(rows[1].session, undefined)
+  assert.deepEqual(rows.slice(2, 4).map(r => r.state), ['conflict', 'conflict'])
+  assert.match(invoke(b, 'status', '--live'), /demo-02 +active +Codex@.* +\d+m/)
+  const queue = invoke(b, 'status')
+  assert.match(queue, /demo-02 claimed .*Codex.*\d+m/)
+  assert.match(queue, /demo-03 .*overlap demo-02/)
+  assert.match(queue, /demo-04 .*resource conflict demo-02/)
+})
+
+test('watch', async (t) => {
+  const { first, origin } = fixture(t)
+  const { worktree } = await first(next)
+  const tip = () => git(origin, 'rev-parse', 'factory-sessions')
+  const before = tip()
+  const watcher = spawn(cli, ['heartbeat', '--watch'], {
+    cwd: worktree, env: { ...env, FACTORY_SESSION: first.token }, stdio: 'ignore',
+  })
+  const exit = once(watcher, 'exit')
+  try {
+    for (let i = 0; i < 100 && watcher.exitCode === null && tip() === before; i++) await delay(50)
+    assert.notEqual(tip(), before)
+    await delay(100)
+    assert.equal(watcher.exitCode, null)
+    assert.equal(watcher.kill(), true)
+  } finally {
+    const timer = setTimeout(() => watcher.kill('SIGKILL'), 2000)
+    const [, signal] = await exit
+    clearTimeout(timer)
+    assert.equal(signal, 'SIGTERM')
+  }
+})
+
+function gitWrapper(a) {
+  const bin = join(a, '..', 'bin')
+  mkdirSync(bin)
+  const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+test -z "$FACTORY_SESSION" || exit 99
+if [ "$1" = worktree ] && [ "$2" = list ] && [ "$BREAK_TREES" = yes ]; then exit 3; fi
+if [ "$1" = ls-remote ] && [ -n "$ADVERTISEMENT" ]; then
+  printf '%s' "$ADVERTISEMENT"
+  exit 0
+fi
+exec "${real}" "$@"
+`, { mode: 0o755 })
+  return { PATH: bin + ':' + env.PATH }
+}
+
+test('diagnostics', async (t) => {
+  const { a, b, origin, first } = fixture(t)
+  function check(ok, extra = {}) {
+    const before = git(origin, 'show-ref')
+    const options = { cwd: a, env: { ...env, ...extra }, stdio: 'pipe' }
+    if (ok) assert.match(execFileSync(cli, ['doctor', '--coordination'], options).toString(), /OK/)
+    else assert.throws(() => execFileSync(cli, ['doctor', '--coordination'], options), /factory:/)
+    assert.equal(git(origin, 'show-ref'), before)
+  }
+  check(true)
+  git(origin, 'config', 'receive.advertiseAtomic', 'false')
+  check(false)
+  git(origin, 'config', 'receive.advertiseAtomic', 'true')
+  check(false, { GIT_AUTHOR_NAME: '' })
+  check(false, { ...gitWrapper(a), BREAK_TREES: 'yes' })
+  git(a, 'remote', 'set-url', 'origin', join(a, 'missing'))
+  check(false)
+  git(a, 'remote', 'set-url', 'origin', origin)
+  const { worktree } = await first(next)
+  check(true)
+  git(worktree, 'commit', '--allow-empty', '-m', 'drift')
+  git(worktree, 'push', 'origin', 'HEAD:agent/demo-02')
+  check(false)
+  git(b, 'fetch', 'origin', 'factory-sessions')
+  git(b, 'switch', '--detach', 'FETCH_HEAD')
+  writeFileSync(join(b, 'claims.json'), '{')
+  git(b, 'commit', '-am', 'broken registry')
+  git(b, 'push', 'origin', 'HEAD:factory-sessions')
+  check(false)
+})
+
+test('truncation', (t) => {
+  const { a, origin } = fixture(t)
+  const wrapper = gitWrapper(a)
+  const sha = git(origin, 'rev-parse', 'master')
+  const record = sha + '\trefs/heads/'
+  const master = record + 'master\n'
+  const before = git(origin, 'show-ref')
+  for (const tail of ['factory-sess', 'other\n', 'master\n']) {
+    const options = {
+      cwd: a, stdio: 'pipe', encoding: 'utf8',
+      env: { ...env, ...wrapper, ADVERTISEMENT: master + record + tail, FACTORY_SESSION: randomUUID() },
+    }
+    assert.match(execFileSync(cli, ['status'], options), /origin unknown/)
+    for (const args of [['status', '--live'], ['status', '--json'], ['doctor', '--coordination'], next])
+      assert.throws(() => execFileSync(cli, args, options), /Invalid origin advertisement/)
+    assert.equal(git(origin, 'show-ref'), before)
+  }
+})
+
+test('race', async (t) => {
+  const { origin, first, second } = fixture(t)
+  const results = await Promise.all([first(next), second(next)])
+  assert.deepEqual(results.map((r) => r.id).sort(), ['demo-02', 'demo-06'])
+  for (const r of results) {
+    assert.match(
+      git(origin, 'show', 'agent/' + r.id + ':.scratch/demo/issues/' + r.id.slice(-2) + '-task.md'),
+      /^Status: claimed/
+    )
+    assert.equal(git(origin, 'rev-parse', 'agent/' + r.id), r.head)
+  }
+  const rows = await first(['status'])
+  assert.deepEqual(rows, await second(['status']))
+  assert.equal(rows[0].state, 'blocked')
+  assert.equal(rows[4].state, 'unmanaged')
+  assert.equal(rows[6].state, 'blocked')
+  assert.equal(rows[7].state, 'blocked')
+  assert.equal(rows.find((r) => r.id === results[1].id).owner, 'Cursor')
+  assert.notEqual(results[0].port, results[1].port)
+  assert.notEqual(results[0].database, results[1].database)
+})
+
+test('ownership', async (t) => {
+  const { first, second, origin, session } = fixture(t)
+  const { worktree: w } = await first(next)
+  await first(['heartbeat'], w)
+  await assert.rejects(second(['checkpoint', 'wrong'], w), /owner/)
+  await assert.rejects(second(['takeover', 'demo-02']), /stale/)
+  await first(['pause', 'waiting'], w)
+  await assert.rejects(first(['checkpoint', 'wrong'], w), /paused/)
+  await first(['resume'], w)
+  await first(['handoff', 'continue tests'], w)
+  const transfer = await second(['takeover', 'demo-02'])
+  assert.equal(transfer.note, 'continue tests')
+  await assert.rejects(first(['heartbeat'], w), /owner/)
+  // Simulate a stale heartbeat through the origin, without a production clock override.
+  const state = JSON.parse(git(origin, 'show', 'factory-sessions:claims.json'))
+  state.claims['demo-02'].heartbeat = Date.now() - 86400000
+  const dir = join(w, '..', 'admin')
+  git(w, 'clone', '-b', 'factory-sessions', origin, dir)
+  writeFileSync(join(dir, 'claims.json'), JSON.stringify(state))
+  git(dir, 'commit', '-am', 'age heartbeat')
+  git(dir, 'push', 'origin', 'factory-sessions')
+  const c = join(origin, '..', 'c')
+  git(w, 'clone', origin, c)
+  const third = session(c, '')
+  await third(['takeover', 'demo-02'])
+  await assert.rejects(second(['checkpoint', 'old'], transfer.worktree), /owner/)
+})
+
+test('recovery', async (t) => {
+  const { origin, first, second } = fixture(t)
+  const { worktree: w } = await first(next)
+  git(w, 'commit', '--allow-empty', '-m', 'one')
+  const one = git(w, 'rev-parse', 'HEAD')
+  await first(['checkpoint', 'slice 1'], w)
+  git(w, 'switch', '-c', 'agent/demo-02-p2')
+  git(w, 'commit', '--allow-empty', '-m', 'two')
+  const two = git(w, 'rev-parse', 'HEAD')
+  await first(['release', 'keep commits'], w)
+  const r = await second(next)
+  assert.equal(r.id, 'demo-02')
+  assert.equal(git(r.worktree, 'rev-parse', 'HEAD'), two)
+  git(origin, 'merge-base', '--is-ancestor', one, 'agent/demo-02-p2')
+  assert.equal(git(origin, 'rev-parse', 'agent/demo-02'), one)
+  await assert.rejects(first(['checkpoint', 'old'], w), /owner/)
+})
+
+test('isolation', async (t) => {
+  const { a, first, second } = fixture(t)
+  const r = await first(next)
+  assert.notEqual(r.worktree, a)
+  assert.equal(git(r.worktree, 'branch', '--show-current'), 'agent/demo-02')
+  assert.equal(git(a, 'branch', '--show-current'), 'master')
+  await assert.rejects(second(['claim', 'demo-03']), /conflict/)
+  await assert.rejects(second(['claim', 'demo-04']), /conflict/)
+  assert.equal((await first(['doctor'], r.worktree)).ok, true)
+  assert.ok(r.port > 1024 && r.port < 65536)
+  assert.match(r.database, /^factory_/)
+  const child = await first(
+    [
+      'run',
+      '--',
+      process.execPath,
+      '-e',
+      'console.log(JSON.stringify([process.env.PORT,process.env.FACTORY_TEST_DB,process.env.TMPDIR,process.env.FACTORY_SESSION]))',
+      '--',
+    ],
+    r.worktree
+  )
+  assert.deepEqual(child.slice(0, 2), [String(r.port), r.database])
+  assert.match(child[2], /factory-tmp$/)
+  assert.equal(child[3], null)
+})
+
+test('offline', async (t) => {
+  const { a, first, origin } = fixture(t)
+  git(a, 'remote', 'set-url', 'origin', join(a, 'missing'))
+  for (const cmd of [next, ['doctor'], ['status']]) await assert.rejects(first(cmd), /origin/)
+  assert.doesNotMatch(git(origin, 'branch'), /factory-sessions|demo-02/)
+})
+
+test('exactly one explicit claimant wins', async (t) => {
+  const { first, second, origin } = fixture(t)
+  const results = await Promise.allSettled([first(['claim', 'demo-02']), second(['claim', 'demo-02'])])
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+  assert.match(results.find((r) => r.status === 'rejected').reason.message, /active/)
+  assert.equal(git(origin, 'rev-list', '--count', 'factory-sessions'), '1')
+  const owner = results[0].status === 'fulfilled' ? first : second
+  await assert.rejects(owner(next), /already owns/)
+})
+
+test('failed atomic pushes, malformed registries and dirty transfers fail closed', async (t) => {
+  const { first, origin, a } = fixture(t)
+  git(origin, 'config', 'receive.advertiseAtomic', 'false')
+  await assert.rejects(first(next), /atomic/i)
+  assert.doesNotMatch(git(origin, 'branch'), /factory-sessions|demo-02/)
+  git(origin, 'config', 'receive.advertiseAtomic', 'true')
+  const { worktree: w } = await first(next)
+  writeFileSync(join(w, 'local.txt'), 'uncommitted')
+  await assert.rejects(first(['release'], w), /Commit local changes/)
+  assert.equal((await first(['status']))[1].state, 'active')
+  git(a, 'fetch', 'origin', 'factory-sessions')
+  git(a, 'switch', '-c', 'registry-edit', 'FETCH_HEAD')
+  writeFileSync(join(a, 'claims.json'), '{"version":1,"claims":{"demo-02":{}}}')
+  git(a, 'commit', '-am', 'bad registry')
+  git(a, 'push', 'origin', 'HEAD:refs/heads/factory-sessions')
+  await assert.rejects(first(next), /Invalid registry/)
+})
+
+test('remote changes cannot be overwritten by an outdated session', async (t) => {
+  const { first, origin, b } = fixture(t)
+  const { worktree: w } = await first(next)
+  git(b, 'fetch', 'origin', 'agent/demo-02')
+  git(b, 'switch', '--detach', 'FETCH_HEAD')
+  git(b, 'commit', '--allow-empty', '-m', 'outside change')
+  git(b, 'push', 'origin', 'HEAD:refs/heads/agent/demo-02')
+  await assert.rejects(first(['checkpoint'], w), /Remote drift/)
+  assert.equal(git(origin, 'rev-parse', 'agent/demo-02'), git(b, 'rev-parse', 'HEAD'))
+})
+
+test('two IDEs sharing a checkout get independent worktrees', async (t) => {
+  const { a, first, session } = fixture(t)
+  const other = session(a, 'Claude')
+  const [x, y] = await Promise.all([first(next), other(next)])
+  assert.notEqual(x.worktree, y.worktree)
+  assert.notEqual(x.id, y.id)
+  assert.equal(git(a, 'branch', '--show-current'), 'master')
+  assert.equal(git(a, 'worktree', 'list', '--porcelain').match(/^worktree /gm).length, 3)
+})
+
+test('merged master frees reservations and unblocks dependent tickets', async (t) => {
+  const { a, first, second } = fixture(t)
+  await first(next)
+  const file = join(a, '.scratch/demo/issues/02-task.md')
+  writeFileSync(file, 'Status: resolved\n\n# Done\n')
+  git(a, 'commit', '-am', 'resolve 02')
+  git(a, 'push', 'origin', 'master')
+  const rows = await second(['status'])
+  assert.equal(rows[1].state, 'resolved')
+  assert.equal(rows[2].state, 'available')
+  assert.equal(rows[3].state, 'available')
+  assert.equal(rows[7].state, 'available')
+  assert.equal((await second(next)).id, 'demo-03')
+})

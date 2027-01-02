@@ -1,0 +1,436 @@
+'use strict'
+const { spawnSync } = require('node:child_process')
+const { createHash, randomUUID } = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const net = require('node:net')
+
+const usage = `Usage: ./factory <command> [--json]
+  doctor | doctor --coordination [--json] | replay MANIFEST [--live]
+  status | status --live | status --json
+  claim --next [EFFORT] | claim EFFORT-NN | takeover EFFORT-NN
+  heartbeat | heartbeat --watch | resume | checkpoint [note] | pause [note] | handoff [note] | release [note]
+  run -- COMMAND [args...]
+Set FACTORY_SESSION to a fresh UUID per IDE session and FACTORY_AGENT_NAME to its name.
+Use the returned worktree. Commit first. Checkpoint publishes commits, never stages edits.
+See docs/operating.md for resource declarations, recovery and stacked branches.`
+const [cmd, ...args] = process.argv.slice(2)
+const json = cmd !== 'run' && args.at(-1) === '--json'
+if (json) args.pop()
+const registry = 'factory-sessions'
+const idPattern = /^([a-zA-Z0-9][a-zA-Z0-9_-]*)-(\d{2,})$/
+const { advertisement, parseWorktrees, registryClaims, overlaps, validPath, validResource } = require('./status.cjs')
+const digest = (s) => createHash('sha256').update(s).digest('hex')
+const stale = (r) => Date.now() - r.heartbeat >= 30 * 60 * 1000
+const fail = (message) => {
+  throw new Error(message)
+}
+const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
+const token = process.env.FACTORY_SESSION
+delete gitEnv.FACTORY_SESSION
+delete process.env.FACTORY_SESSION
+function git(args, cwd = process.cwd(), input, raw = false) {
+  const p = spawnSync('git', args, {
+    cwd,
+    input,
+    env: gitEnv,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  if (p.error) throw p.error
+  if (p.status !== 0) {
+    const operation = args[0] + (args.includes('origin') ? ' origin' : '')
+    fail('git ' + operation + ' failed' + (args.includes('--atomic') ? ' (check atomic push support and permissions)' : ''))
+  }
+  return raw ? p.stdout : p.stdout.replace(/\n$/, '')
+}
+const g = (...args) => git(args)
+const lines = (s) => (s ? s.split('\n') : [])
+function remoteRefs() {
+  const raw = git(['ls-remote', '--heads', 'origin', 'master', registry, 'agent/*'], process.cwd(), undefined, true)
+  return advertisement(raw) || fail('Invalid origin advertisement')
+}
+function fetchObjects(...ids) {
+  const need = ids.filter(Boolean)
+  if (need.length) g('fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', ...need)
+}
+function readClaims(sha) {
+  if (!sha) return {}
+  let state
+  try {
+    state = JSON.parse(g('show', sha + ':claims.json'))
+  } catch {
+    fail('Invalid registry: cannot read claims.json')
+  }
+  const claims = registryClaims(state)
+  if (!claims) fail('Invalid registry format')
+  return Object.fromEntries(claims)
+}
+function tickets(master) {
+  const result = new Map()
+  for (const file of lines(g('ls-tree', '-r', '--name-only', master, '--', '.scratch'))) {
+    const match = file.match(/^\.scratch\/([\w-]+)\/issues\/(\d{2,})-[^/]+\.md$/)
+    if (!match) continue
+    const [, effort, number] = match,
+      id = effort + '-' + number
+    if (!idPattern.test(id) || result.has(id)) fail('Invalid or duplicate ticket ' + id)
+    const body = g('show', master + ':' + file).replace(/\r\n/g, '\n')
+    const header = body.split(/^#/m)[0]
+    function field(key) {
+      const values = lines(header).filter((s) => s.startsWith(key + ':'))
+      if (values.length > 1) fail('Duplicate ' + key + ' in ' + file)
+      return values.length ? values[0].slice(key.length + 1).trim() : ''
+    }
+    function list(key, check) {
+      const value = field(key)
+      if (!value) return []
+      const items = value.split(',').map((s) => s.trim())
+      if (!items.every(check)) fail('Invalid ' + key + ' in ' + file)
+      return items
+    }
+    const criteria = body.split(/^## Acceptance criteria[ \t]*$/m)[1]?.split(/^## /m)[0]
+    result.set(id, {
+      id,
+      effort,
+      number,
+      file,
+      status: field('Status'),
+      ready: /^[-*] \[ \] \S/m.test(criteria || ''),
+      paths: list('Paths', validPath),
+      resources: list('Resources', validResource),
+      deps: list('Blocked by', (s) => /^\d{2,}$/.test(s)).map((n) => effort + '-' + n),
+    })
+  }
+  return result
+}
+const branch = (id, n) => 'agent/' + id + (n > 1 ? '-p' + n : '')
+function snapshot() {
+  const refs = remoteRefs(),
+    base = refs.get('master'),
+    rev = refs.get(registry)
+  fetchObjects(base, rev)
+  const claims = readClaims(rev),
+    all = tickets(base)
+  const busy = new Map()
+  for (const [id, r] of Object.entries(claims)) {
+    if (all.get(id)?.status === 'resolved') {
+      delete claims[id]
+      continue
+    }
+    if (r.state !== 'released') busy.set(id, r)
+  }
+  for (const name of refs.keys()) {
+    if (!name.startsWith('agent/')) continue
+    const id = name.slice(6).replace(/-p\d+$/, '')
+    if (!claims[id] && all.has(id) && all.get(id).status !== 'resolved') busy.set(id, all.get(id))
+  }
+  function describe(t) {
+    const r = claims[t.id]
+    if (t.status === 'resolved') return { state: 'resolved' }
+    if (busy.has(t.id))
+      return { state: r ? (stale(r) && r.state === 'active' ? 'stale' : r.state) : 'unmanaged' }
+    if (t.status !== 'ready-for-agent' || !t.ready) return { state: 'ineligible' }
+    const deps = t.deps.filter((id) => all.get(id)?.status !== 'resolved')
+    if (deps.length) return { state: 'blocked', reason: deps.join(',') }
+    const conflict = [...busy].find(([, other]) =>
+      overlaps(t.paths, other.paths) || t.resources.some(resource => other.resources.includes(resource)))
+    return conflict ? { state: 'conflict', reason: conflict[0] } : { state: 'available' }
+  }
+  const rows = [...all.values()]
+    .sort((a, b) => a.effort.localeCompare(b.effort) || a.number - b.number)
+    .map((t) => ({ id: t.id, ...(busy.has(t.id) && claims[t.id]), ...describe(t) }))
+  return { refs, base, rev, claims, all, rows }
+}
+
+// Even two heartbeats in the same millisecond need distinct commit IDs.
+function publish(s, id, update) {
+  const blob = git(
+    ['hash-object', '-w', '--stdin'],
+    undefined,
+    JSON.stringify({ version: 1, claims: s.claims }, null, 2) + '\n'
+  )
+  const tree = git(['mktree'], undefined, '100644 blob ' + blob + '\tclaims.json\n')
+  const commit = g(
+    'commit-tree',
+    tree,
+    ...(s.rev ? ['-p', s.rev] : []),
+    '-m',
+    cmd + ' ' + id + ' ' + randomUUID()
+  )
+  const changes = [[registry, commit]]
+  if (update) changes.push(update)
+  const leases = changes.map(
+    ([name]) => '--force-with-lease=refs/heads/' + name + ':' + (s.refs.get(name) || '')
+  )
+  try {
+    g(
+      'push',
+      '--atomic',
+      ...leases,
+      'origin',
+      ...changes.map(([name, sha]) => sha + ':refs/heads/' + name)
+    )
+    return true
+  } catch (error) {
+    const latest = remoteRefs().get(registry)
+    if (latest === commit) return true
+    if (!latest || latest === s.rev) throw error
+    // Check for a lost acknowledgement before retrying a contested write.
+    fetchObjects(latest)
+    return lines(g('rev-list', latest, ...(s.rev ? ['^' + s.rev] : []))).includes(commit)
+  }
+}
+
+function freePort(claims) {
+  const used = new Set(Object.values(claims).map((r) => r.port))
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.on('error', (error) => {
+      if (error.code !== 'EPERM' && error.code !== 'EACCES') return reject(error)
+      console.error('Port probe blocked. Reserving an unverified port in the registry only.')
+      for (let port = 41000; port < 65536; port++) if (!used.has(port)) return resolve(port)
+      reject(new Error('No free factory ports'))
+    })
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port
+      server.close(() => resolve(used.has(port) ? freePort(claims) : port))
+    })
+  })
+}
+function report(value) {
+  if (json) return console.log(JSON.stringify(value, (key, v) => key === 'session' ? undefined : v))
+  if (value.ok) return console.log('OK  origin/master, registry, Git identity and worktree support')
+  const rows = Array.isArray(value) ? value : [value]
+  if (!rows.length) console.log('No tickets on origin/master')
+  for (const r of rows) {
+    const age = r.heartbeat ? Math.max(0, Math.floor((Date.now() - r.heartbeat) / 60000)) + 'm' : ''
+    console.log(
+      [
+        r.id.padEnd(20),
+        r.state.padEnd(12),
+        r.owner && r.owner + '@' + r.host,
+        age,
+        r.reason,
+        r.note,
+      ]
+        .filter(Boolean)
+        .join('  ')
+    )
+    if (r.worktree)
+      console.log(
+        'Worktree  ' +
+          r.worktree +
+          '\nBranch    ' +
+          r.branch +
+          '\nPort      ' +
+          r.port +
+          '\nDatabase  ' +
+          r.database
+      )
+  }
+}
+function assertStack(s, id, r) {
+  const expected = new Set(r.heads.map((_, i) => branch(id, i + 1)))
+  for (const name of s.refs.keys()) {
+    if (name.replace(/-p\d+$/, '') === branch(id, 1) && !expected.has(name))
+      fail('Remote drift: unexpected branch ' + name)
+  }
+  for (const [i, sha] of r.heads.entries()) {
+    const name = branch(id, i + 1),
+      actual = s.refs.get(name)
+    // Lower slices can disappear after a human merges them.
+    if (!actual && i < r.heads.length - 1) continue
+    if (actual !== sha) fail('Remote drift on ' + name + '. Reconcile the branch before continuing.')
+  }
+}
+async function acquire(s, session) {
+  const next = cmd === 'claim' && args[0] === '--next'
+  if (args.length !== 1 && !(next && args.length === 2)) fail(usage)
+  const held = Object.entries(s.claims).find(
+    ([, r]) => r.session === session && ['active', 'paused'].includes(r.state)
+  )
+  if (held) fail('Session already owns ' + held[0] + '. Continue in its existing worktree.')
+  const row = next
+    ? s.rows.find((r) => (!args[1] || s.all.get(r.id).effort === args[1]) && r.state === 'available')
+    : s.rows.find((r) => r.id === args[0])
+  if (!row)
+    fail(next ? 'No available ticket in ' + (args[1] || 'origin/master') : 'Unknown ticket ' + args[0])
+  const { id } = row,
+    t = s.all.get(id),
+    old = s.claims[id]
+  if (cmd === 'takeover') {
+    if (!old || !(old.state === 'handoff' || row.state === 'stale'))
+      fail('Requires handoff or stale active session')
+  } else if (row.state !== 'available') fail(id + ' ' + row.state + ' ' + (row.reason || ''))
+  if (old) {
+    if (old.session === session) fail('Use a fresh session for transfer')
+    assertStack(s, id, old)
+    fetchObjects(old.heads.at(-1))
+  }
+  const name = branch(id, old?.heads.length || 1)
+  if (g('branch', '--list', name))
+    fail('Local branch ' + name + ' exists. Preserve it and use a fresh clone.')
+  const port = await freePort(s.claims)
+  const root = g('rev-parse', '--show-toplevel')
+  const w = path.join(
+    process.env.FACTORY_WORKTREE_ROOT || path.dirname(root),
+    path.basename(root) + '-' + id + '-' + randomUUID().slice(0, 8)
+  )
+  const wg = (...params) => git(params, w)
+  gitEnv.FACTORY_AGENT = '1'
+  g('worktree', 'add', '--detach', w, old?.heads.at(-1) || s.base)
+  try {
+    if (!old) {
+      const file = path.join(w, t.file)
+      if (!fs.lstatSync(file).isFile()) fail('Expected regular ticket')
+      const body = fs.readFileSync(file, 'utf8').replace(/^Status:.*$/m, 'Status: claimed')
+      fs.writeFileSync(file, body + (/^## Progress\s*$/m.test(body) ? '' : '\n## Progress\n'))
+      wg('add', '--', t.file)
+      wg('commit', '-m', 'Claim ' + t.effort + ' #' + t.number, '--', t.file)
+    }
+    const head = wg('rev-parse', 'HEAD')
+    const r = (s.claims[id] = {
+      owner: process.env.FACTORY_AGENT_NAME || g('var', 'GIT_AUTHOR_IDENT').split(' <')[0],
+      host: os.hostname(),
+      session,
+      started: Date.now(),
+      heartbeat: Date.now(),
+      state: 'active',
+      note: old?.note || '',
+      heads: old?.heads || [head],
+      port,
+      database: 'factory_' + digest(randomUUID()).slice(0, 16),
+      paths: cmd === 'takeover' ? old.paths : t.paths,
+      resources: cmd === 'takeover' ? old.resources : t.resources,
+    })
+    if (!publish(s, id, old ? null : [name, head])) {
+      g('worktree', 'remove', w)
+      return false
+    }
+    wg('switch', '-c', name)
+    report({ id, ...r, branch: name, head, worktree: w })
+    return true
+  } catch (e) {
+    fail(e.message + '\nCheck factory status before retrying. Preserved worktree ' + w)
+  }
+}
+
+function operate(s, session) {
+  const name = g('branch', '--show-current')
+  const match = name.match(/^agent\/(.+-\d{2,})(?:-p([1-9]\d*))?$/)
+  if (!match) fail('Run inside the claimed agent worktree')
+  const [, id, slice] = match,
+    n = Number(slice || 1),
+    r = s.claims[id]
+  if (!r || r.session !== session || !['active', 'paused'].includes(r.state))
+    fail('Not the current owner of ' + id)
+  if (r.state === 'paused' && cmd !== 'resume') fail('Session paused. Use resume.')
+  assertStack(s, id, r)
+  if (name !== branch(id, n) || n < r.heads.length || n > r.heads.length + 1)
+    fail('Expected current or next slice')
+  if (cmd === 'run') {
+    const tmp = path.join(g('rev-parse', '--absolute-git-dir'), 'factory-tmp')
+    fs.mkdirSync(tmp, { recursive: true, mode: 0o700 })
+    const result = spawnSync(args[1], args.slice(2), {
+      stdio: 'inherit',
+      env: {
+        ...gitEnv,
+        PORT: String(r.port),
+        FACTORY_TEST_DB: r.database,
+        TMPDIR: tmp,
+        TMP: tmp,
+        TEMP: tmp,
+      },
+    })
+    if (result.error) throw result.error
+    process.exitCode = result.status ?? 1
+    return true
+  }
+  let update
+  if (['heartbeat', 'resume'].includes(cmd)) {
+    r.state = 'active'
+  } else {
+    if (g('status', '--porcelain')) fail('Commit local changes before ' + cmd)
+    const head = g('rev-parse', 'HEAD')
+    if (n > r.heads.length && s.refs.has(name)) fail('Existing remote slice ' + name)
+    const previous = r.heads.at(-1)
+    if (g('merge-base', previous, head) !== previous) fail('Checkpoint must descend from published work')
+    if (s.refs.get(name) !== head) update = [name, head]
+    r.heads[n - 1] = head
+    r.state = { pause: 'paused', release: 'released', handoff: 'handoff', checkpoint: 'active' }[cmd]
+    if (args.length) r.note = args[0]
+  }
+  r.heartbeat = Date.now()
+  if (!publish(s, id, update)) return false
+  report({ id, ...r, branch: name, head: r.heads.at(-1) })
+  return true
+}
+
+async function main() {
+  if (!cmd || cmd === '--help' || cmd === 'help') {
+    if (args.length || json) fail(usage)
+    return console.log(usage)
+  }
+  if (
+    ![
+      'status',
+      'doctor',
+      'claim',
+      'takeover',
+      'heartbeat',
+      'resume',
+      'checkpoint',
+      'pause',
+      'handoff',
+      'release',
+      'run',
+    ].includes(cmd)
+  )
+    fail(usage)
+  if (cmd === 'status' && !(json ? !args.length : args.length === 1 && args[0] === '--live')) fail(usage)
+  if (cmd === 'doctor' && !(json && !args.length || args.length === 1 && args[0] === '--coordination')) fail(usage)
+  if (cmd === 'claim' && args[0] === '--next') {
+    if (args.length > 2 || (args.length === 2 && !/^[a-zA-Z0-9][\w-]*$/.test(args[1]))) fail(usage)
+  } else if (['claim', 'takeover'].includes(cmd) && (args.length !== 1 || !idPattern.test(args[0]))) fail(usage)
+  if (cmd === 'run' && (args[0] !== '--' || !args[1])) fail(usage)
+  if (cmd === 'resume' && args.length) fail(usage)
+  if (cmd === 'heartbeat' && args.length && (args.length !== 1 || args[0] !== '--watch')) fail(usage)
+  if (['checkpoint', 'pause', 'handoff', 'release'].includes(cmd) &&
+      (args.length > 1 || args[0]?.startsWith('--'))) fail(usage)
+  process.chdir(g('rev-parse', '--show-toplevel'))
+  const url = g('remote', 'get-url', '--all', 'origin')
+  if (url.includes('\n') || url !== g('remote', 'get-url', '--push', '--all', 'origin'))
+    fail('Use a single matching fetch and push URL for origin')
+  if (cmd === 'status' || cmd === 'doctor') {
+    const s = snapshot()
+    if (cmd === 'status') return report(s.rows)
+    g('var', 'GIT_COMMITTER_IDENT')
+    g('var', 'GIT_AUTHOR_IDENT')
+    const trees = parseWorktrees(g('worktree', 'list', '--porcelain', '-z'))
+    if (!trees || !trees.size) fail('Check Git worktree registration')
+    g('push', '--atomic', '--dry-run', 'origin', (s.rev || s.base) + ':refs/heads/' + registry)
+    fs.accessSync(g('rev-parse', '--git-common-dir'), fs.constants.W_OK)
+    for (const [id, r] of Object.entries(s.claims)) assertStack(s, id, r)
+    return report({ ok: true, tickets: s.rows.length })
+  }
+  if (!token || token.length < 32) fail('Set FACTORY_SESSION to a fresh UUID per IDE session')
+  const session = digest(token)
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const s = snapshot()
+    const done = ['claim', 'takeover'].includes(cmd) ? await acquire(s, session) : operate(s, session)
+    if (done) {
+      if (cmd === 'heartbeat' && args[0] === '--watch') setTimeout(start, 5 * 60 * 1000)
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30 + Math.random() * 100))
+  }
+  fail('Registry busy. Retry after checking status.')
+}
+function start() {
+  main().catch((e) => {
+    console.error('factory: ' + e.message)
+    process.exitCode = 1
+  })
+}
+start()
