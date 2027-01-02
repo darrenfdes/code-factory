@@ -25,6 +25,16 @@ jobs:
       - name: Plan boundary tests
         run: .agents/skills/plan-feature/test/run.sh
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Coordination and status tests
+        run: node --test code-factory/test/coordination.test.mjs code-factory/test/status.test.cjs
+
+      - name: Doctor tests
+        run: bash code-factory/test/doctor.sh
+
       - name: Check for package.json
         id: pkg
         run: |
@@ -34,11 +44,6 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "No npm verify script yet; skipping."
           fi
-
-      - uses: actions/setup-node@v4
-        if: steps.pkg.outputs.present == 'true'
-        with:
-          node-version: 22
 
       - name: npm run verify
         if: steps.pkg.outputs.present == 'true'
