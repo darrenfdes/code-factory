@@ -1,0 +1,6 @@
+OK     M1  fails: coordination.test.mjs
+OK     M2  fails: No such file
+OK     M3  fails: missing
+OK     B1  passes
+OK     B2  passes
+OK     B3  passes
