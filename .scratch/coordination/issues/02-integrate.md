@@ -27,3 +27,4 @@ PASS  B1  Delete, skip or thin existing tests
 PASS  B2  Change unrelated files
 PASS  B3  Alter guards, setup internals or Replay
 ```
+- Opened draft PR #5. Recorded metrics. Next run independent reviews.
