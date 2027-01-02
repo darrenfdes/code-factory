@@ -133,7 +133,16 @@ function gitWrapper(a) {
   mkdirSync(bin)
   const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
   writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$STALL" = 1 ]; then exec sleep 2; fi
 test -z "$FACTORY_SESSION" || exit 99
+if [ "$BREAK_PUSH" = yes ]; then
+  if [ "$1" = push ]; then
+    touch ../push-failed
+    echo 'authentication failure PRIVATE_URL' >&2
+    exit 7
+  fi
+  if [ "$1" = ls-remote ] && [ -e ../push-failed ]; then exit 8; fi
+fi
 if [ "$1" = worktree ] && [ "$2" = list ] && [ "$BREAK_TREES" = yes ]; then exit 3; fi
 if [ "$1" = ls-remote ] && [ -n "$ADVERTISEMENT" ]; then
   printf '%s' "$ADVERTISEMENT"
@@ -192,6 +201,93 @@ test('truncation', (t) => {
       assert.throws(() => execFileSync(cli, args, options), /Invalid origin advertisement/)
     assert.equal(git(origin, 'show-ref'), before)
   }
+})
+
+test('suffix refs and missing stack bases', async t => {
+  const { a, origin, first } = fixture(t)
+  git(a, 'push', 'origin', 'HEAD:backup/master', 'HEAD:other/factory-sessions', 'HEAD:other/agent/demo-02')
+  assert.doesNotMatch(invoke(a, 'status'), /origin unknown/)
+  const { worktree } = await first(next)
+  git(worktree, 'switch', '-c', 'agent/demo-02-p2')
+  git(worktree, 'commit', '--allow-empty', '-m', 'slice')
+  await first(['checkpoint'], worktree)
+  git(origin, 'branch', '-D', 'agent/demo-02')
+  await assert.rejects(first(['doctor']), /Remote drift/)
+  assert.equal((await first(['status']))[1].state, 'drift')
+  const lower = git(origin, 'rev-parse', 'agent/demo-02-p2^')
+  git(origin, 'update-ref', 'refs/heads/master', lower)
+  assert.equal((await first(['doctor'])).ok, true)
+})
+
+test('missing ticket and Unicode slug', async t => {
+  const { a, first, second } = fixture(t)
+  git(a, 'mv', '.scratch/demo/issues/02-task.md', '.scratch/demo/issues/02-café.md')
+  git(a, 'commit', '-m', 'rename')
+  git(a, 'push', 'origin', 'master')
+  const claim = await first(next)
+  assert.equal(claim.id, 'demo-02')
+  await first(['handoff'], claim.worktree)
+  git(a, 'rm', '.scratch/demo/issues/02-café.md')
+  git(a, 'commit', '-m', 'remove')
+  git(a, 'push', 'origin', 'master')
+  assert.match(invoke(a, 'status', '--live'), /demo-02 .*Codex.*missing/)
+  await assert.rejects(second(['takeover', 'demo-02']), /missing/)
+})
+
+test('bounded Git errors', t => {
+  const { a } = fixture(t)
+  assert.throws(() => execFileSync(cli, ['status', '--json'], {
+    cwd: a, stdio: 'pipe', env: { ...env, ...gitWrapper(a), STALL: '1', FACTORY_GIT_TIMEOUT_MS: '300' },
+  }), /timeout/)
+})
+
+test('uncertain publication preserves both sanitized errors', t => {
+  const { a } = fixture(t)
+  assert.throws(() => execFileSync(cli, next, {
+    cwd: a, stdio: 'pipe',
+    env: { ...env, ...gitWrapper(a), BREAK_PUSH: 'yes', FACTORY_SESSION: randomUUID() },
+  }), error => {
+    assert.match(error.message, /push origin failed .*exit 7, authentication.*ls-remote origin failed .*exit 8/)
+    assert.doesNotMatch(error.message, /PRIVATE_URL/)
+    return true
+  })
+})
+
+test('released drift skips the affected ticket', async t => {
+  const { origin, first, second } = fixture(t)
+  const { worktree } = await first(next)
+  await first(['release'], worktree)
+  git(origin, 'branch', '-D', 'agent/demo-02')
+  assert.equal((await second(['status']))[1].state, 'drift')
+  assert.equal((await second(next)).id, 'demo-03')
+})
+
+test('shared status preserves timestamps and ordering across locales', async t => {
+  const { a, b, origin, first, second } = fixture(t)
+  mkdirSync(join(a, '.scratch/alpha/issues'), { recursive: true })
+  git(a, 'mv', '.scratch/demo/issues/01-task.md', '.scratch/alpha/issues/01-task.md')
+  git(a, 'mv', '.scratch/demo', '.scratch/Zdemo')
+  git(a, 'commit', '-m', 'uppercase effort')
+  git(a, 'push', 'origin', 'master')
+  await first(['claim', 'Zdemo-02'])
+  git(b, 'fetch', 'origin', 'factory-sessions')
+  git(b, 'switch', '--detach', 'FETCH_HEAD')
+  const state = JSON.parse(git(origin, 'show', 'factory-sessions:claims.json'))
+  state.claims['Zdemo-02'].heartbeat = 1
+  writeFileSync(join(b, 'claims.json'), JSON.stringify(state))
+  git(b, 'commit', '-am', 'stale')
+  git(b, 'push', 'origin', 'HEAD:factory-sessions')
+  assert.match(invoke(a, 'status', '--live'), /Zdemo-02 +stale/)
+  const rows = locale => JSON.parse(execFileSync(cli, ['status', '--json'], {
+    cwd: a, env: { ...env, LC_ALL: locale }, encoding: 'utf8',
+  }))
+  const shared = rows('en_US.UTF-8')
+  assert.deepEqual(shared, rows('sv_SE.UTF-8'))
+  assert.equal(shared[0].id, 'Zdemo-02')
+  assert.equal(shared[0].state, 'active')
+  assert.equal(shared[0].heartbeat, 1)
+  git(b, 'switch', 'master')
+  assert.equal((await second(['takeover', 'Zdemo-02'])).id, 'Zdemo-02')
 })
 
 test('race', async (t) => {

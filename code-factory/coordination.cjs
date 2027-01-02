@@ -36,19 +36,25 @@ function git(args, cwd = process.cwd(), input, raw = false) {
     input,
     env: gitEnv,
     encoding: 'utf8',
+    timeout: Math.min(120000, Math.max(100, Number(process.env.FACTORY_GIT_TIMEOUT_MS) || 30000)),
+    killSignal: 'SIGKILL',
     maxBuffer: 32 * 1024 * 1024,
   })
+  if (p.error?.code === 'ETIMEDOUT') fail('git ' + args[0] + ' timeout contacting repository')
   if (p.error) throw p.error
   if (p.status !== 0) {
+    const category = /authentication|permission denied/i.test(p.stderr) ? 'authentication'
+      : /resolve|network|connection|timed out/i.test(p.stderr) ? 'network'
+      : /rejected|stale info/i.test(p.stderr) ? 'ref rejected' : 'check repository and configuration'
     const operation = args[0] + (args.includes('origin') ? ' origin' : '')
-    fail('git ' + operation + ' failed' + (args.includes('--atomic') ? ' (check atomic push support and permissions)' : ''))
+    fail('git ' + operation + ' failed (exit ' + p.status + ', ' + category + ')' + (args.includes('--atomic') ? ' (check atomic push support and permissions)' : ''))
   }
   return raw ? p.stdout : p.stdout.replace(/\n$/, '')
 }
 const g = (...args) => git(args)
 const lines = (s) => (s ? s.split('\n') : [])
 function remoteRefs() {
-  const raw = git(['ls-remote', '--heads', 'origin', 'master', registry, 'agent/*'], process.cwd(), undefined, true)
+  const raw = git(['ls-remote', '--heads', 'origin', 'refs/heads/master', 'refs/heads/' + registry, 'refs/heads/agent/*'], process.cwd(), undefined, true)
   return advertisement(raw) || fail('Invalid origin advertisement')
 }
 function fetchObjects(...ids) {
@@ -69,7 +75,7 @@ function readClaims(sha) {
 }
 function tickets(master) {
   const result = new Map()
-  for (const file of lines(g('ls-tree', '-r', '--name-only', master, '--', '.scratch'))) {
+  for (const file of g('ls-tree', '-rz', '--name-only', master, '--', '.scratch').split('\0')) {
     const match = file.match(/^\.scratch\/([\w-]+)\/issues\/(\d{2,})-[^/]+\.md$/)
     if (!match) continue
     const [, effort, number] = match,
@@ -125,9 +131,20 @@ function snapshot() {
     const id = name.slice(6).replace(/-p\d+$/, '')
     if (!claims[id] && all.has(id) && all.get(id).status !== 'resolved') busy.set(id, all.get(id))
   }
+  for (const id of busy.keys()) {
+    if (!all.has(id)) all.set(id, { id, effort: idPattern.exec(id)[1], number: idPattern.exec(id)[2] })
+  }
   function describe(t) {
     const r = claims[t.id]
     if (t.status === 'resolved') return { state: 'resolved' }
+    if (!t.file) return { state: r.state, reason: 'ticket missing on master' }
+    if (r && (cmd === 'status' || cmd === 'claim' && args[0] === '--next')) {
+      try {
+        assertStack({ refs, base }, t.id, r)
+      } catch (error) {
+        return { state: 'drift', reason: error.message }
+      }
+    }
     if (busy.has(t.id))
       return { state: r ? (stale(r) && r.state === 'active' ? 'stale' : r.state) : 'unmanaged' }
     if (t.status !== 'ready-for-agent' || !t.ready) return { state: 'ineligible' }
@@ -138,7 +155,7 @@ function snapshot() {
     return conflict ? { state: 'conflict', reason: conflict[0] } : { state: 'available' }
   }
   const rows = [...all.values()]
-    .sort((a, b) => a.effort.localeCompare(b.effort) || a.number - b.number)
+    .sort((a, b) => a.effort === b.effort ? a.number - b.number : a.effort < b.effort ? -1 : 1)
     .map((t) => ({ id: t.id, ...(busy.has(t.id) && claims[t.id]), ...describe(t) }))
   return { refs, base, rev, claims, all, rows }
 }
@@ -173,7 +190,12 @@ function publish(s, id, update) {
     )
     return true
   } catch (error) {
-    const latest = remoteRefs().get(registry)
+    let latest
+    try {
+      latest = remoteRefs().get(registry)
+    } catch (probe) {
+      fail(error.message + '. Publication uncertain: ' + probe.message)
+    }
     if (latest === commit) return true
     if (!latest || latest === s.rev) throw error
     // Check for a lost acknowledgement before retrying a contested write.
@@ -240,7 +262,14 @@ function assertStack(s, id, r) {
     const name = branch(id, i + 1),
       actual = s.refs.get(name)
     // Lower slices can disappear after a human merges them.
-    if (!actual && i < r.heads.length - 1) continue
+    if (!actual && i < r.heads.length - 1) {
+      try {
+        g('merge-base', '--is-ancestor', sha, s.base)
+        continue
+      } catch {
+        fail('Remote drift: missing slice without verified merge ' + name)
+      }
+    }
     if (actual !== sha) fail('Remote drift on ' + name + '. Reconcile the branch before continuing.')
   }
 }
@@ -259,6 +288,7 @@ async function acquire(s, session) {
   const { id } = row,
     t = s.all.get(id),
     old = s.claims[id]
+  if (!t.file) fail('Ticket missing on master')
   if (cmd === 'takeover') {
     if (!old || !(old.state === 'handoff' || row.state === 'stale'))
       fail('Requires handoff or stale active session')
@@ -404,7 +434,12 @@ async function main() {
     fail('Use a single matching fetch and push URL for origin')
   if (cmd === 'status' || cmd === 'doctor') {
     const s = snapshot()
-    if (cmd === 'status') return report(s.rows)
+    if (cmd === 'status') {
+      if (json) for (const row of s.rows) {
+        if (row.state === 'stale') row.state = 'active'
+      }
+      return report(s.rows)
+    }
     g('var', 'GIT_COMMITTER_IDENT')
     g('var', 'GIT_AUTHOR_IDENT')
     const trees = parseWorktrees(g('worktree', 'list', '--porcelain', '-z'))

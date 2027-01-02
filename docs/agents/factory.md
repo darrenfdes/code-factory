@@ -21,7 +21,7 @@ At the start of an agent session, and after your context is compacted, read the 
 
 | Area | In an agent session |
 | --- | --- |
-| Branches | Commit only on your own `agent/*` branches. Publish coordinated work through the CLI. |
+| Branches | Commit and push only to your own `agent/*` branches. For uncoordinated rewrites use `--force-with-lease`. Publish coordinated work through the CLI. Only the CLI may create the initial claim commit on a detached HEAD before attaching the ticket branch. |
 | Pull requests | Open drafts, based on `master` or on the `agent/*` slice below. Mark one ready only when `ship-ticket` step 10 says so. |
 | Approval and merge | The human does both. |
 | `scenarios/` | A holdout that grades your work: only its README is readable. |

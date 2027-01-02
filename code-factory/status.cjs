@@ -99,18 +99,22 @@ function validBranch(name) {
 
 function origin() {
   const raw = git('ls-remote', '--heads', 'origin', 'master', 'factory-sessions', 'agent/*')
-  return advertisement(raw)
+  return advertisement(raw, true)
 }
 
-function advertisement(raw) {
+function advertisement(raw, suffixes = false) {
+  const seen = new Set()
   if (!raw?.endsWith('\n')) return null
   const refs = new Map()
   for (const line of raw.slice(0, -1).split('\n')) {
     const [sha, ref, ...extra] = line.split('\t')
     if (!validOid(sha) || extra.length || !ref?.startsWith('refs/heads/')) return null
     const name = ref.slice(11)
+    if (seen.has(name) || !validBranch(name)) return null
+    seen.add(name)
+    // Unqualified ls-remote patterns also match nested branch suffixes.
+    if (suffixes && !name.startsWith('agent/') && /\/(master|factory-sessions|agent\/.+)$/.test(name)) continue
     if (!(name === 'master' || name === 'factory-sessions' || name.startsWith('agent/'))) return null
-    if (refs.has(name) || !validBranch(name)) return null
     refs.set(name, sha)
   }
   return refs.has('master') ? refs : null
