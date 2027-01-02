@@ -41,6 +41,19 @@ function parse(raw) {
 const git = (...args) => probe('git', ...args)
 const validPath = p => /^[\w.@+/-]+$/.test(p) && !p.split('/').some(s => !s || s === '.' || s === '..')
 
+// Fields sit above the title, or directly below it when none of them is above.
+function metadata(body) {
+  const all = body.split('\n')
+  const title = all.findIndex((l) => l.startsWith('#'))
+  if (title < 0) return all
+  const above = all.slice(0, title)
+  if (above.some((l) => l.startsWith('Status:')) || !/^# /.test(all[title])) return above
+  const below = all.slice(title + 1)
+  const end = below.findIndex((l) => l.trim() && !/^[A-Z][\w -]*:/.test(l))
+  return above.concat(end < 0 ? below : below.slice(0, end))
+}
+const closed = (t) => ['resolved', 'wontfix'].includes(t?.status)
+
 function tickets() {
   const rows = new Map()
   for (const effort of fs.readdirSync('.scratch')) {
@@ -52,7 +65,7 @@ function tickets() {
       const id = effort + '-' + number
       const file = dir + '/' + name
       const body = fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
-      const header = body.split(/^#/m)[0].split('\n')
+      const header = metadata(body)
       function field(key) {
         const lines = header.filter(line => line.startsWith(key + ':'))
         return lines.length > 1 ? '?' : lines[0]?.slice(key.length + 1).trim() || ''
@@ -64,7 +77,7 @@ function tickets() {
         continue
       }
       rows.set(id, {
-        id, file, status: field('Status'), paths: list('Paths'),
+        id, file, status: field('Status'), paths: list('Paths'), resources: list('Resources'),
         ready: /^[-*] \[ \] \S/m.test(criteria || ''),
         deps: list('Blocked by').map(n => effort + '-' + n),
       })
@@ -76,7 +89,7 @@ function tickets() {
 function classify(row, busy) {
   if (!row.file && !busy) return 'unknown'
   if (row.status === 'duplicate') return 'unknown (duplicate ticket)'
-  if (row.status === 'resolved') return 'resolved'
+  if (closed(row)) return row.status
   if (row.status === 'ready-for-human') return 'waiting for human'
   if (busy) return 'claimed'
   if (row.status === 'claimed') return 'claimed (ownership unknown)'
@@ -99,13 +112,22 @@ function validBranch(name) {
 
 function origin() {
   const raw = git('ls-remote', '--heads', 'origin', 'master', 'factory-sessions', 'agent/*')
+  return advertisement(raw, true)
+}
+
+function advertisement(raw, suffixes = false) {
+  const seen = new Set()
   if (!raw?.endsWith('\n')) return null
   const refs = new Map()
   for (const line of raw.slice(0, -1).split('\n')) {
     const [sha, ref, ...extra] = line.split('\t')
     if (!validOid(sha) || extra.length || !ref?.startsWith('refs/heads/')) return null
     const name = ref.slice(11)
-    if (refs.has(name) || !validBranch(name)) return null
+    if (seen.has(name) || !validBranch(name)) return null
+    seen.add(name)
+    // Unqualified ls-remote patterns also match nested branch suffixes.
+    if (suffixes && !name.startsWith('agent/') && /\/(master|factory-sessions|agent\/.+)$/.test(name)) continue
+    if (!(name === 'master' || name === 'factory-sessions' || name.startsWith('agent/'))) return null
     refs.set(name, sha)
   }
   return refs.has('master') ? refs : null
@@ -113,6 +135,10 @@ function origin() {
 
 function worktrees() {
   const raw = git('worktree', 'list', '--porcelain', '-z')
+  return parseWorktrees(raw)
+}
+
+function parseWorktrees(raw) {
   if (!raw?.endsWith('\0\0')) return null
   const trees = new Map()
   for (const record of raw.slice(0, -2).split('\0\0')) {
@@ -188,6 +214,10 @@ const listOf = (list, check) =>
 function readClaims(sha) {
   if (!sha) return new Map()
   const state = parse(git('show', sha + ':claims.json'))
+  return registryClaims(state)
+}
+
+function registryClaims(state) {
   if (
     state?.version !== 1 ||
     !state.claims ||
@@ -197,7 +227,7 @@ function readClaims(sha) {
     return null
   for (const [id, r] of Object.entries(state.claims)) {
     if (
-      !/^[a-zA-Z0-9][a-zA-Z0-9_-]*-\d{2,}$/.test(id) ||
+      !/^(?!.*\.\.)[a-zA-Z0-9][a-zA-Z0-9_.-]*-\d{2,}$/.test(id) ||
       !r ||
       !['active', 'paused', 'handoff', 'released'].includes(r.state) ||
       !Number.isSafeInteger(r.heartbeat) ||
@@ -219,73 +249,85 @@ function readClaims(sha) {
 }
 
 function reservation(row, claim, names, refs) {
-  if (!claim || row.status === 'resolved') return
+  if (!claim || closed(row)) return
   row.notes.push(claim.state)
   if (claim.state === 'released') return
   row.paths.push(...claim.paths)
+  row.resources.push(...claim.resources)
   const matches = names.length === claim.heads.length && claim.heads.every((sha, i) =>
     refs.get('agent/' + row.id + (i ? '-p' + (i + 1) : '')) === sha)
   const age = Date.now() - claim.heartbeat
   if (!matches || (claim.state === 'active' && (age < 0 || age >= 30 * 60 * 1000)))
     row.notes.push('freshness unknown')
   else if (claim.state === 'active') row.notes.push('fresh')
+  row.notes.push(claim.owner + '@' + claim.host, Math.max(0, Math.floor((Date.now() - claim.heartbeat) / 60000)) + 'm')
 }
 
-const rows = tickets()
-const refs = origin()
-const claims = refs && readClaims(refs.get('factory-sessions'))
-for (const row of rows.values()) {
-  row.current = refs && git('show', refs.get('master') + ':' + row.file) === fs.readFileSync(row.file, 'utf8')
-}
-const candidates = new Set(claims?.keys())
-for (const name of refs?.keys() || []) {
-  const id = name.match(/^agent\/([a-zA-Z0-9][a-zA-Z0-9_-]*-\d{2,})(?:-p\d+)?$/)?.[1]
-  if (id) candidates.add(id)
-}
-for (const id of candidates) {
-  const claim = claims?.get(id)
-  if (!rows.has(id) && claim?.state !== 'released')
-    rows.set(id, { id, paths: [], deps: [], status: 'reservation' })
-}
-const trees = worktrees()
-const prs = pullRequests()
-for (const row of rows.values()) {
-  row.blockers = []
-  for (const id of row.deps) {
-    const dep = rows.get(id)
-    if (!dep || !dep.file) row.blockers.push(id + ' missing')
-    else if (dep.status !== 'resolved') row.blockers.push(id + ' unresolved')
-    else if (!dep.current) row.blockers.push(id + ' unknown')
+module.exports = { metadata, closed, advertisement, parseWorktrees, registryClaims, overlaps, validPath, validResource }
+
+function queue() {
+  const rows = tickets()
+  const refs = origin()
+  const claims = refs && readClaims(refs.get('factory-sessions'))
+  for (const row of rows.values()) {
+    row.current = refs && git('show', refs.get('master') + ':' + row.file) === fs.readFileSync(row.file, 'utf8')
   }
-  const names = branches(refs, row.id)
-  const claim = claims?.get(row.id)
-  row.state = classify(row, claim ? claim.state !== 'released' : claims && names.length)
-  row.busy = row.status !== 'resolved' && (row.state.startsWith('claimed') || row.state === 'waiting for human')
-  row.notes = []
-  if (!row.file) row.notes.push('ticket unknown')
-  if (!row.paths.length || !row.paths.every(validPath)) row.notes.push('scope unknown')
-  reservation(row, claim, names, refs)
-  if (!claims) row.notes.push('ownership unknown')
-  if (!refs) row.notes.push('origin unknown')
-  if (!row.current)
-    row.notes.push('master unknown')
-  if (!trees) row.notes.push('worktrees unknown')
-  for (const name of branches(trees, row.id)) {
-    const tree = trees.get(name)
-    row.notes.push(tree.path + (!tree.prunable && tree.sha === refs?.get(name) ? '' : ' head unknown'))
+  const candidates = new Set(claims?.keys())
+  for (const name of refs?.keys() || []) {
+    const id = name.match(/^agent\/([a-zA-Z0-9][a-zA-Z0-9_.-]*-\d{2,})(?:-p\d+)?$/)?.[1]
+    if (id) candidates.add(id)
   }
-  if (!prs) row.notes.push('PR checks unknown')
-  for (const pr of prs || []) {
-    if (matchesBranch(pr.headRefName, row.id))
-      row.notes.push('PR #' + pr.number + ' checks ' + checks(pr, refs?.get(pr.headRefName)))
+  for (const id of candidates) {
+    const claim = claims?.get(id)
+    if (!rows.has(id) && claim?.state !== 'released')
+      rows.set(id, { id, paths: [], resources: [], deps: [], status: 'reservation' })
   }
+  const trees = worktrees()
+  const prs = pullRequests()
+  for (const row of rows.values()) {
+    row.blockers = []
+    for (const id of row.deps) {
+      const dep = rows.get(id)
+      if (!dep || !dep.file) row.blockers.push(id + ' missing')
+      else if (dep.status !== 'resolved') row.blockers.push(id + ' unresolved')
+      else if (!dep.current) row.blockers.push(id + ' unknown')
+    }
+    const names = branches(refs, row.id)
+    const claim = claims?.get(row.id)
+    row.state = classify(row, claim ? claim.state !== 'released' : names.length && (claims || row.file))
+    row.busy = !closed(row) && (row.state.startsWith('claimed') || row.state === 'waiting for human')
+    row.notes = []
+    if (!row.file) row.notes.push('ticket unknown')
+    if (!row.paths.length || !row.paths.every(validPath)) row.notes.push('scope unknown')
+    if (!row.resources.every(validResource)) row.notes.push('resources unknown')
+    reservation(row, claim, names, refs)
+    if (!claims) row.notes.push('ownership unknown')
+    if (!refs) row.notes.push('origin unknown')
+    if (!row.current)
+      row.notes.push('master unknown')
+    if (!trees) row.notes.push('worktrees unknown')
+    for (const name of branches(trees, row.id)) {
+      const tree = trees.get(name)
+      row.notes.push(tree.path + (!tree.prunable && tree.sha === refs?.get(name) ? '' : ' head unknown'))
+    }
+    if (!prs) row.notes.push('PR checks unknown')
+    for (const pr of prs || []) {
+      if (matchesBranch(pr.headRefName, row.id))
+        row.notes.push('PR #' + pr.number + ' checks ' + checks(pr, refs?.get(pr.headRefName)))
+    }
+  }
+  for (const id of [...rows.keys()].sort()) {
+    const row = rows.get(id)
+    for (const other of rows.values()) {
+      if (other === row || !(other.busy || other.state === 'ready')) continue
+      if (row.resources.some(resource => validResource(resource) && other.resources.includes(resource)))
+        row.notes.push('resource conflict ' + other.id)
+      if (overlaps(row.paths, other.paths))
+        row.notes.push('overlap ' + other.id)
+    }
+    console.log([id, row.state, ...row.blockers, ...row.notes].join(' '))
+  }
+  for (const warning of warnings) console.error('status: ' + warning)
 }
-for (const id of [...rows.keys()].sort()) {
-  const row = rows.get(id)
-  for (const other of rows.values()) {
-    if (other !== row && (other.busy || other.state === 'ready') && overlaps(row.paths, other.paths))
-      row.notes.push('overlap ' + other.id)
-  }
-  console.log([id, row.state, ...row.blockers, ...row.notes].join(' '))
-}
-for (const warning of warnings) console.error('status: ' + warning)
+
+if (require.main === module) queue()

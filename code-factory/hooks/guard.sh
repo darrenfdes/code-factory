@@ -271,7 +271,7 @@ text_done() {
 
 # simple_done: check the simple command in sw, then add it to the pipeline.
 simple_done() {
-  local c0=0 h j b t heads=() wrote=0 ran=() ins=("${sin[@]}")
+  local c0=0 run_at=-1 h j b t heads=() wrote=0 ran=() ins=("${sin[@]}")
   text_done; sin=()
   [ "${#sw[@]}" -gt 0 ] || return 0
   code_args
@@ -308,6 +308,16 @@ simple_done() {
   if is_wrapper "${sw[c0]##*/}"; then
     for ((j = c0 + 1; j < ${#sw[@]}; j++)); do heads+=("$j"); done
   fi
+  # ./factory run -- CMD, also through sh or as node .../coordination.cjs run,
+  # runs CMD from the top of the worktree.
+  for ((j = c0; j < ${#sw[@]} - 1; j++)); do
+    [[ "${sw[j]##*/}" =~ ^(factory|coordination\.cjs)$ && "${sw[j+1]}" == run ]] || continue
+    [ "$j" = "$c0" ] || is_wrapper "${sw[c0]##*/}" || is_interpreter "${sw[c0]##*/}" || is_shell "${sw[c0]##*/}" || break
+    [ "${#heads[@]}" -gt 1 ] || for ((h = j + 2; h < ${#sw[@]}; h++)); do heads+=("$h"); done
+    CD_SEEN+=("$REPO_TOP")
+    run_at=$((j+2)); [ "${sw[run_at]}" = -- ] && run_at=$((run_at+1))
+    break
+  done
 
   for h in "${heads[@]}"; do
     b=${sw[h]##*/}
@@ -382,7 +392,7 @@ simple_done() {
       wrote=1
       # A direct write names its own targets; one run through xargs, find
       # or similar may take them from the rest of the pipeline.
-      if [ "$h" = "$c0" ]; then write_targets "$h"; else PIPE_WRITE=1; fi
+      if [ "$h" = "$c0" ] || [ "$h" = "$run_at" ]; then write_targets "$h"; else PIPE_WRITE=1; fi
     fi
   done
   [ "$wrote" = 1 ] && [ "$LOOP_D" -gt 0 ] && LOOP_WROTE=1

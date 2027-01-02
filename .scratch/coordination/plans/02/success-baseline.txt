@@ -1,0 +1,8 @@
+OK     M1  fails: missing code-factory/test/coordination.test.mjs
+OK     M2  fails: Usage
+OK     M3  passes
+OK     M4  fails: missing
+OK     M5  fails: missing coordination module
+OK     B1  passes
+OK     B2  passes
+OK     B3  passes

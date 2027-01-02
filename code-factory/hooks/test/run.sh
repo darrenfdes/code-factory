@@ -426,6 +426,21 @@ check "env: FACTORY_AGENT=1 blocks merge" 2 "$?"
 FACTORY_AGENT=1 run_guard "$base_repo" "$(bash_json 'git push' "$base_repo")"
 check "env: FACTORY_AGENT=1 blocks bare push on master" 2 "$?"
 
+# --- factory run executes the command after it ---
+agent 2 './factory run -- git push origin HEAD:master'
+agent 2 './factory run -- rm -rf .github'
+agent 2 'sh factory run -- git push origin master'
+agent 2 'bash ./factory run -- rm -rf .github'
+agent 2 'node code-factory/coordination.cjs run -- git push origin master'
+agent 2 'env PORT=1 ./factory run -- rm code-factory/status.cjs'
+agent 2 "./factory run -- sh -c 'git push origin master'"
+agent 2 './factory run -- gh pr merge 3'
+agent 2 'cd src && ../factory run -- rm -rf .github'
+agent 0 './factory run -- npm test'
+agent 0 './factory run -- rm -rf dist'
+agent 0 './factory checkpoint "Tests green. Next git push origin master"'
+agent 0 './factory claim --next demo'
+
 # --- human sessions are not restricted ---
 human 0 'gh pr merge 1 --squash'
 human 0 'gh pr ready 1'

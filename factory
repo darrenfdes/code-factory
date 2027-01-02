@@ -1,14 +1,21 @@
 #!/bin/sh
+case "${1-}" in
+    doctor|status|replay) unset FACTORY_SESSION ;;
+esac
+# $0 has no slash under `sh factory`. Builtins only: doctor may run on a bare PATH.
+case $0 in
+    */*) modules=${0%/*}/code-factory ;;
+    *) modules=code-factory ;;
+esac
 if [ "${1-}" = replay ]; then
     shift
-    exec node "$(dirname "$0")/code-factory/replay.cjs" "$@"
+    exec node "$modules/replay.cjs" "$@"
 fi
 if [ "$#" -eq 1 ] && [ "$1" = status ]; then
-    exec node code-factory/status.cjs
+    exec node "$modules/status.cjs"
 fi
 if [ "$#" -ne 1 ] || [ "$1" != doctor ]; then
-    echo "Usage: ./factory doctor | status | replay MANIFEST [--live]" >&2
-    exit 2
+    exec node "$modules/coordination.cjs" "$@"
 fi
 
 failed=0

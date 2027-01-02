@@ -7,7 +7,7 @@ It is wired for Claude Code, Codex, Cursor and Gemini CLI, and any agent that re
 ## How it works
 
 1. Write a ticket with acceptance criteria in `.scratch/<effort>/issues/`.
-2. Ask your agent to run the `ship-ticket` skill on it. The agent claims it with an `agent/*` branch.
+2. Ask your agent to run the `ship-ticket` skill on it. The agent [reserves a ticket](docs/operating.md#running-several-at-once) with `./factory claim` and works in its own checkout.
 3. Two independent plans are converged, attacked by a critic and fixed. Success metrics are written as commands that fail before the code exists.
 4. The agent implements until the metrics pass, opens a draft PR and has it reviewed against the ticket.
 5. You review and merge. Agents never approve or merge.
@@ -18,6 +18,7 @@ It is wired for Claude Code, Codex, Cursor and Gemini CLI, and any agent that re
 | --- | --- |
 | `AGENTS.md` | Where every agent starts |
 | `.agents/skills/` | The `plan-feature` and `ship-ticket` skills |
+| `factory` | Setup, queue, coordination and Replay. Run `./factory help` for commands. |
 | `code-factory/roles/` | Planner, critic, fixer and reviewer prompts |
 | `code-factory/hooks/` | Guard, stop-time verification and session context, with tests |
 | `code-factory/git-hooks/` | Optional git hooks that work with any agent |
@@ -43,7 +44,7 @@ See [docs/agent-setup.md](docs/agent-setup.md) for setup and limits.
 
 - A coding agent, `git`, `bash`, `jq` and the GitHub CLI (`gh`).
 - The `tdd` and `code-review` skills from [mattpocock/skills](https://github.com/mattpocock/skills), installed for your agent.
-- Node and npm for the verification gate: it runs `npm run verify` and does nothing until your `package.json` has that script. For another stack, change `code-factory/hooks/verify-on-stop.sh`, `.claude/settings.json` and `.github/workflows/verify.yml`.
+- Node 22+ for coordination and npm for the verification gate: it runs `npm run verify` and does nothing until your `package.json` has that script. For another stack, change `code-factory/hooks/verify-on-stop.sh`, `.claude/settings.json` and `.github/workflows/verify.yml`.
 
 ## Install
 
@@ -60,7 +61,7 @@ Then:
 5. Run the tests:
 
 ```bash
-code-factory/hooks/test/run.sh && code-factory/hooks/test/agents.sh && .agents/skills/plan-feature/test/run.sh
+code-factory/hooks/test/run.sh && code-factory/hooks/test/agents.sh && .agents/skills/plan-feature/test/run.sh && node --test code-factory/test/coordination.test.mjs
 ```
 
 ## Check your setup
@@ -76,6 +77,8 @@ The command checks required tools and looks for the configured base branch local
 Exit 1 means a required check failed. Follow the fixes on the `FAIL` lines, including setting a nonblank `scripts.verify` in the root `package.json`. Exit 0 can include skipped agents and manual reminders. Confirm trust in each installed agent using [agent setup](docs/agent-setup.md). In Codex, trust the project and approve all three hooks in `/hooks` after installation and whenever they change.
 
 ## Choosing parallel work
+
+Use `./factory status --live` for refreshed ownership or `./factory status --json` for shared ticket data. Both fetch objects from origin.
 
 Run `./factory status` from the repository root. Each row starts with the local ticket ID and state. A ready ticket needs an unchecked acceptance criterion and resolved dependencies in its effort. Missing and unresolved blockers follow the state. A locally resolved prerequisite that differs from master or cannot be verified blocks dependent tickets pending confirmation. Resolved and waiting-for-human tickets keep their labels even when a branch survives.
 
