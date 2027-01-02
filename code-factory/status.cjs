@@ -41,6 +41,19 @@ function parse(raw) {
 const git = (...args) => probe('git', ...args)
 const validPath = p => /^[\w.@+/-]+$/.test(p) && !p.split('/').some(s => !s || s === '.' || s === '..')
 
+// Fields sit above the title, or directly below it when none of them is above.
+function metadata(body) {
+  const all = body.split('\n')
+  const title = all.findIndex((l) => l.startsWith('#'))
+  if (title < 0) return all
+  const above = all.slice(0, title)
+  if (above.some((l) => l.startsWith('Status:')) || !/^# /.test(all[title])) return above
+  const below = all.slice(title + 1)
+  const end = below.findIndex((l) => l.trim() && !/^[A-Z][\w -]*:/.test(l))
+  return above.concat(end < 0 ? below : below.slice(0, end))
+}
+const closed = (t) => ['resolved', 'wontfix'].includes(t?.status)
+
 function tickets() {
   const rows = new Map()
   for (const effort of fs.readdirSync('.scratch')) {
@@ -52,7 +65,7 @@ function tickets() {
       const id = effort + '-' + number
       const file = dir + '/' + name
       const body = fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
-      const header = body.split(/^#/m)[0].split('\n')
+      const header = metadata(body)
       function field(key) {
         const lines = header.filter(line => line.startsWith(key + ':'))
         return lines.length > 1 ? '?' : lines[0]?.slice(key.length + 1).trim() || ''
@@ -76,7 +89,7 @@ function tickets() {
 function classify(row, busy) {
   if (!row.file && !busy) return 'unknown'
   if (row.status === 'duplicate') return 'unknown (duplicate ticket)'
-  if (row.status === 'resolved') return 'resolved'
+  if (closed(row)) return row.status
   if (row.status === 'ready-for-human') return 'waiting for human'
   if (busy) return 'claimed'
   if (row.status === 'claimed') return 'claimed (ownership unknown)'
@@ -236,7 +249,7 @@ function registryClaims(state) {
 }
 
 function reservation(row, claim, names, refs) {
-  if (!claim || row.status === 'resolved') return
+  if (!claim || closed(row)) return
   row.notes.push(claim.state)
   if (claim.state === 'released') return
   row.paths.push(...claim.paths)
@@ -250,7 +263,7 @@ function reservation(row, claim, names, refs) {
   row.notes.push(claim.owner + '@' + claim.host, Math.max(0, Math.floor((Date.now() - claim.heartbeat) / 60000)) + 'm')
 }
 
-module.exports = { advertisement, parseWorktrees, registryClaims, overlaps, validPath, validResource }
+module.exports = { metadata, closed, advertisement, parseWorktrees, registryClaims, overlaps, validPath, validResource }
 
 function queue() {
   const rows = tickets()
@@ -282,7 +295,7 @@ function queue() {
     const names = branches(refs, row.id)
     const claim = claims?.get(row.id)
     row.state = classify(row, claim ? claim.state !== 'released' : names.length && (claims || row.file))
-    row.busy = row.status !== 'resolved' && (row.state.startsWith('claimed') || row.state === 'waiting for human')
+    row.busy = !closed(row) && (row.state.startsWith('claimed') || row.state === 'waiting for human')
     row.notes = []
     if (!row.file) row.notes.push('ticket unknown')
     if (!row.paths.length || !row.paths.every(validPath)) row.notes.push('scope unknown')

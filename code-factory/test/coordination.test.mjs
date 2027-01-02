@@ -495,7 +495,9 @@ test('the heartbeat watcher survives a failed refresh and stops on lost ownershi
   const shim = join(origin, '..', 'fast.cjs')
   writeFileSync(
     shim,
-    'const wait = setTimeout\nglobalThis.setTimeout = (f, ms) => wait(f, ms >= 60000 ? 300 : ms)\n'
+    'const wait = setTimeout\nglobalThis.setTimeout = (f, ms) => wait(f, ms >= 60000 ? 300 : ms)\n' +
+    'const now = Date.now, later = ' + JSON.stringify(join(origin, '..', 'later')) + '\n' +
+    'Date.now = () => now() + (require("node:fs").existsSync(later) ? 31 * 60000 : 0)\n'
   )
   const child = spawn(process.execPath, ['-r', shim, join(w, 'code-factory/coordination.cjs'), 'heartbeat', '--watch'], { cwd: w, env: full })
   t.after(() => child.kill())
@@ -510,6 +512,10 @@ test('the heartbeat watcher survives a failed refresh and stops on lost ownershi
   await until(() => log.includes('B'))
   git(w, 'remote', 'set-url', 'origin', join(a, 'missing'))
   await until(() => log.includes('will retry'))
+  assert.doesNotMatch(log, /claim is stale/)
+  writeFileSync(join(origin, '..', 'later'), '')
+  await until(() => log.includes('claim is stale'))
+  rmSync(join(origin, '..', 'later'))
   git(w, 'remote', 'set-url', 'origin', origin)
   log = ''
   await until(() => log.includes('B'))
@@ -538,6 +544,55 @@ test('coordination doctor accepts a detached checkout', async t => {
   const { a, first } = fixture(t)
   git(a, 'switch', '--detach')
   assert.equal((await first(['doctor'])).ok, true)
+})
+
+test('bare status reads fields below the title and treats wontfix as closed', async t => {
+  const { a, first } = fixture(t)
+  addTicket(a, 'low', '01-a.md', '# T\n\nStatus: ready-for-agent\nPaths: low\n' + ready)
+  addTicket(a, 'low', '02-b.md', '# T\n\nStatus: ready-for-agent\nPaths: low\nBlocked by: 01\n' + ready)
+  pushMaster(a)
+  assert.match(invoke(a, 'status'), /^low-01 ready(?!.*scope unknown)/m)
+  assert.match(invoke(a, 'status'), /^low-02 blocked low-01 unresolved.*overlap low-01/m)
+  await first(['claim', 'low-01'])
+  addTicket(a, 'low', '01-a.md', '# T\n\nStatus: wontfix\nPaths: low\n')
+  pushMaster(a)
+  assert.match(invoke(a, 'status'), /^low-01 wontfix/m)
+  assert.doesNotMatch(invoke(a, 'status'), /overlap low-01/)
+})
+
+test('a push hook keeps its message even when it mentions the network', async t => {
+  const { a, first } = fixture(t)
+  const { worktree: w } = await first(next)
+  writeFileSync(join(a, '.git/hooks/pre-push'), '#!/bin/sh\necho Failed to resolve import >&2\nexit 1\n', { mode: 0o755 })
+  commitFile(w, 'one.txt')
+  await assert.rejects(first(['checkpoint'], w), /Failed to resolve import/)
+})
+
+test('edits held only in a merge commit do not count as merged', async t => {
+  const { a, first } = fixture(t)
+  const { worktree: w } = await first(next)
+  const one = commitFile(w, 'one.txt')
+  commitFile(a, 'main.txt')
+  git(a, 'push', 'origin', 'HEAD:master')
+  git(w, 'fetch', 'origin')
+  git(w, 'merge', '--no-commit', 'origin/master')
+  commitFile(w, 'only-in-merge.txt')
+  await first(['checkpoint'], w)
+  git(a, 'fetch', 'origin')
+  git(a, 'cherry-pick', git(w, 'rev-parse', one + '^'), one)
+  git(a, 'push', 'origin', 'HEAD:master', ':refs/heads/agent/demo-02')
+  await assert.rejects(first(['heartbeat'], w), /Remote drift/)
+})
+
+test('claim --next says why it skipped a drifted ticket', async t => {
+  const { a, origin, first } = fixture(t)
+  await first(['release'], (await first(next)).worktree)
+  git(origin, 'branch', '-D', 'agent/demo-02')
+  const out = await promisify(execFile)(cli, [...next, '--json'], {
+    cwd: a, env: { ...env, FACTORY_SESSION: randomUUID(), FACTORY_AGENT_NAME: 'x' },
+  })
+  assert.equal(JSON.parse(out.stdout).id, 'demo-03')
+  assert.match(out.stderr, /Skipped demo-02: Remote drift/)
 })
 
 test('race', async (t) => {

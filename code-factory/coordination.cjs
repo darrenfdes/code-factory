@@ -21,7 +21,7 @@ if (json) args.pop()
 const registry = 'factory-sessions'
 // The ID is part of a branch name, where Git forbids "..".
 const idPattern = /^(?!.*\.\.)([a-zA-Z0-9][a-zA-Z0-9_.-]*)-(\d{2,})$/
-const { advertisement, parseWorktrees, registryClaims, overlaps, validPath, validResource } = require('./status.cjs')
+const { metadata, closed, advertisement, parseWorktrees, registryClaims, overlaps, validPath, validResource } = require('./status.cjs')
 const digest = (s) => createHash('sha256').update(s).digest('hex')
 const stale = (r) => Date.now() - r.heartbeat >= 30 * 60 * 1000
 const fail = (message) => {
@@ -48,7 +48,10 @@ function git(args, cwd = process.cwd(), input, raw = false) {
   if (p.error?.code === 'ETIMEDOUT') fail('git ' + args[0] + ' timeout contacting repository')
   if (p.error) throw p.error
   if (p.status !== 0) {
-    const category = /authentication|permission denied/i.test(p.stderr) ? 'authentication'
+    // Git prints this when a hook or the server refused a push, whatever words it used.
+    const refused = /failed to push some refs/.test(p.stderr)
+    const category = refused ? 'ref rejected'
+      : /authentication|permission denied/i.test(p.stderr) ? 'authentication'
       : /resolve|network|connection|timed out/i.test(p.stderr) ? 'network'
       : /rejected|stale info/i.test(p.stderr) ? 'ref rejected' : 'check repository and configuration'
     const operation = args[0] + (args.includes('origin') ? ' origin' : '')
@@ -80,17 +83,6 @@ function readClaims(sha) {
   const claims = registryClaims(state)
   if (!claims) fail('Invalid registry format')
   return Object.fromEntries(claims)
-}
-// Fields sit above the title, or directly below it when none of them is above.
-function metadata(body) {
-  const all = lines(body)
-  const title = all.findIndex((l) => l.startsWith('#'))
-  if (title < 0) return all
-  const above = all.slice(0, title)
-  if (above.some((l) => l.startsWith('Status:')) || !/^# /.test(all[title])) return above
-  const below = all.slice(title + 1)
-  const end = below.findIndex((l) => l.trim() && !/^[A-Z][\w -]*:/.test(l))
-  return above.concat(end < 0 ? below : below.slice(0, end))
 }
 // A bad ticket is marked invalid. It must not stop work on the others.
 function tickets(master) {
@@ -135,7 +127,6 @@ function tickets(master) {
   }
   return result
 }
-const closed = (t) => ['resolved', 'wontfix'].includes(t?.status)
 const branch = (id, n) => 'agent/' + id + (n > 1 ? '-p' + n : '')
 function snapshot() {
   const refs = remoteRefs(),
@@ -287,25 +278,29 @@ function report(value) {
   }
 }
 // True when master holds this commit's work: merged, squashed or rebased.
-// Any doubt, including a failed lookup, counts as not merged.
+// A failed lookup throws, so it is not reported as drift.
 function merged(base, sha) {
+  // Accepted risk: git cherry ignores whitespace-only differences.
   const applied = (tip) => {
     const marks = lines(g('cherry', base, tip))
     return marks.length > 0 && marks.every((m) => m.startsWith('-'))
   }
+  let squashed
   try {
     if (spawnSync('git', ['cat-file', '-e', sha + '^{commit}'], { env: gitEnv }).status !== 0)
       fetchObjects(sha)
     const fork = g('merge-base', base, sha)
     if (fork === sha) return true
-    const squashed = g('commit-tree', sha + '^{tree}', '-p', fork, '-m', 'squashed')
-    return (
-      applied(squashed) ||
-      applied(sha) ||
-      g('merge-tree', '--write-tree', base, sha) === g('rev-parse', base + '^{tree}')
-    )
+    squashed = g('commit-tree', sha + '^{tree}', '-p', fork, '-m', 'squashed')
+  } catch (error) {
+    fail('Cannot check whether the deleted slice ' + sha.slice(0, 8) + ' was merged: ' + error.message)
+  }
+  // cherry skips merge commits, which can carry their own edits.
+  if (applied(squashed) || (!g('rev-list', '--merges', base + '..' + sha) && applied(sha))) return true
+  try {
+    return g('merge-tree', '--write-tree', base, sha) === g('rev-parse', base + '^{tree}')
   } catch {
-    return false
+    return false // a conflict
   }
 }
 function assertStack(s, id, r) {
@@ -342,7 +337,9 @@ async function acquire(s, session) {
   if (next) {
     const skipped = []
     for (const r of s.rows) {
-      if (r.state !== 'available' || (args[1] && s.all.get(r.id).effort !== args[1])) continue
+      if (args[1] && s.all.get(r.id).effort !== args[1]) continue
+      if (r.state === 'drift') skipped.push('\nSkipped ' + r.id + ': ' + r.reason)
+      if (r.state !== 'available') continue
       try {
         assertStartable(r.id)
         row = r
@@ -352,6 +349,7 @@ async function acquire(s, session) {
       }
     }
     if (!row) fail('No available ticket in ' + (args[1] || 'origin/master') + skipped.join(''))
+    if (skipped.length) console.error(skipped.join('').trim())
   } else {
     row = s.rows.find((r) => r.id === args[0])
     if (!row) fail('Unknown ticket ' + args[0])
@@ -410,6 +408,8 @@ async function acquire(s, session) {
       return false
     }
     wg('switch', '-c', name)
+    if (old && !s.refs.has(name))
+      console.error(name + ' is already merged. Start the next slice: git switch -c ' + branch(id, old.heads.length + 1))
     report({ id, ...r, branch: name, head, worktree: w })
     return true
   } catch (e) {
@@ -445,7 +445,11 @@ function operate(s, session) {
         TEMP: tmp,
       },
     })
-    fs.rmSync(root, { recursive: true, force: true })
+    try {
+      fs.rmSync(root, { recursive: true, force: true })
+    } catch (error) {
+      console.error('factory: could not remove ' + root + ': ' + error.code)
+    }
     if (result.error) throw result.error
     process.exitCode = result.status ?? 1
     return true
@@ -538,6 +542,7 @@ async function main() {
     if (done) {
       if (cmd === 'heartbeat' && args[0] === '--watch') {
         watching = true
+        refreshed = Date.now()
         setTimeout(start, 5 * 60 * 1000)
       }
       return
@@ -548,11 +553,14 @@ async function main() {
 }
 const home = process.cwd()
 let watching = false
+let refreshed = 0
 function start() {
   main().catch((e) => {
     console.error('factory: ' + e.message)
     // One failed refresh, such as a network drop or a rebase, must not end the watch.
     if (watching && !e.ownership && fs.existsSync(home)) {
+      if (stale({ heartbeat: refreshed }))
+        console.error('factory: no refresh for 30 minutes. The claim is stale and can be taken over.')
       console.error('factory: heartbeat will retry in one minute')
       return setTimeout(start, 60 * 1000)
     }
