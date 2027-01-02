@@ -595,6 +595,17 @@ test('claim --next says why it skipped a drifted ticket', async t => {
   assert.match(out.stderr, /Skipped demo-02: Remote drift/)
 })
 
+test('a slow hook is not cut off, and diagnostics run none', async t => {
+  const { a } = fixture(t)
+  const hook = join(a, '.git/hooks/pre-push')
+  const full = { ...env, FACTORY_SESSION: randomUUID(), FACTORY_AGENT_NAME: 'x', FACTORY_GIT_TIMEOUT_MS: '2000' }
+  const run = (...args) => execFileSync(cli, args, { cwd: a, env: full, encoding: 'utf8', stdio: 'pipe' })
+  writeFileSync(hook, '#!/bin/sh\nsleep 3\n', { mode: 0o755 })
+  assert.equal(JSON.parse(run(...next, '--json')).id, 'demo-02')
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  assert.match(run('doctor', '--coordination'), /OK/)
+})
+
 test('race', async (t) => {
   const { origin, first, second } = fixture(t)
   const results = await Promise.all([first(next), second(next)])

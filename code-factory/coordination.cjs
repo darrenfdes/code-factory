@@ -35,13 +35,17 @@ const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
 const token = process.env.FACTORY_SESSION
 delete gitEnv.FACTORY_SESSION
 delete process.env.FACTORY_SESSION
+// The project's own hooks run inside these, and a test suite can take minutes.
+const runsHooks = (args) => ['commit', 'worktree', 'switch'].includes(args[0]) ||
+  (args[0] === 'push' && !args.includes('--no-verify'))
 function git(args, cwd = process.cwd(), input, raw = false) {
   const p = spawnSync('git', args, {
     cwd,
     input,
     env: gitEnv,
     encoding: 'utf8',
-    timeout: Math.min(120000, Math.max(100, Number(process.env.FACTORY_GIT_TIMEOUT_MS) || 30000)),
+    timeout: runsHooks(args) ? 30 * 60 * 1000
+      : Math.min(120000, Math.max(100, Number(process.env.FACTORY_GIT_TIMEOUT_MS) || 30000)),
     killSignal: 'SIGKILL',
     maxBuffer: 32 * 1024 * 1024,
   })
@@ -529,7 +533,7 @@ async function main() {
     const trees = parseWorktrees(g('worktree', 'list', '--porcelain', '-z'))
     // Detached checkouts have no branch entry, so an empty map is healthy.
     if (!trees) fail('Check Git worktree registration')
-    g('push', '--atomic', '--dry-run', 'origin', (s.rev || s.base) + ':refs/heads/' + registry)
+    g('push', '--atomic', '--dry-run', '--no-verify', 'origin', (s.rev || s.base) + ':refs/heads/' + registry)
     fs.accessSync(g('rev-parse', '--git-common-dir'), fs.constants.W_OK)
     for (const [id, r] of Object.entries(s.claims)) assertStack(s, id, r)
     return report({ ok: true, tickets: s.rows.length })
