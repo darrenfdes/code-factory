@@ -8,8 +8,8 @@ For coordinated projects this procedure supersedes ship-ticket steps 1–2 and d
 
 1. Run `./factory status --live`. Use `./factory claim effort-02` for a requested ticket or explicit map order. Otherwise run `./factory claim --next effort`. Stop if ownership is uncertain or origin is unavailable.
 2. Enter the returned worktree. Read the ticket, Progress, checkpoint note and existing plan. Install dependencies per ship-ticket and continue from the recorded step. Start `./factory heartbeat --watch` in another terminal with the same session credential. Stop work on ownership errors.
-3. Commit, then run `./factory checkpoint "done / next / blockers"` for each required push. Publish each slice before starting the next. Use explicit `--head <agent-branch>` for draft PRs. Each checkpoint must fast-forward.
-4. Stop the watcher before pausing for review or handing off. Keep the reservation through merge. Use takeover after handoff or after confirming that a stale owner stopped.
+3. Commit, then run `./factory checkpoint "done / next / blockers"` for each required push. Publish each slice before starting the next. Use explicit `--head <agent-branch>` for draft PRs. Each checkpoint must fast-forward. To fix a lower slice in review, switch to its branch and checkpoint there, then return to the newest slice before `pause`, `handoff` or `release`.
+4. Stop the watcher before pausing for review or handing off. Keep the reservation through merge. Use takeover after handoff or after confirming that a stale owner stopped. Add `--abandoned` for a paused ticket only when the human tells you its session is lost.
 
 ## Agent sessions
 

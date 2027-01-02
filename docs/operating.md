@@ -33,7 +33,7 @@ Use `./factory status` for the local queue, dependencies, path overlaps, resourc
 
 ### Declare conflicts before merging tickets to master
 
-Add optional fields above the ticket title. Use literal repo-relative paths (no wildcards, spaces or trailing slashes) and shared logical resource names.
+Put `Status:` and the optional fields together, either above the ticket title or directly below it. A ticket with a bad field shows as `invalid` with the reason, and the others carry on. Use literal repo-relative paths (no wildcards, spaces or trailing slashes) and shared logical resource names.
 
 ```markdown
 Status: ready-for-agent
@@ -49,23 +49,24 @@ A path reserves itself and its descendants. Resource names match exactly. Use co
 
 | Command | Effect |
 | --- | --- |
-| `./factory heartbeat --watch` | Run in a second terminal with the same session environment in this worktree. Refresh every five minutes until interrupted. A single `heartbeat` refreshes once. |
-| `./factory run -- npm test` | Run from the worktree root with its assigned `PORT`, `FACTORY_TEST_DB` and private temp directory. The child receives no session credential. |
+| `./factory heartbeat --watch` | Run in a second terminal with the same session environment in this worktree. Refresh every five minutes until interrupted. A failed refresh is retried after a minute, and lost ownership or a pause ends it. A single `heartbeat` refreshes once. |
+| `./factory run -- npm test` | Run from the worktree root with its assigned `PORT`, `FACTORY_TEST_DB` and a private temp directory, deleted when the command ends. The child receives no session credential. |
 | `./factory checkpoint "Tests green. Next add error cases."` | Publish committed changes and the note together. Commit ticket progress first. |
 | `./factory pause "Next run review"` / `./factory resume` | Publish and keep the reservation indefinitely, then reactivate with the same credential. |
 | `./factory handoff "Next fix the empty state"` | Publish and allow another session to take over while retaining the reservation. |
 | `./factory takeover demo-02` | From a fresh clone with a new credential, continue at the latest published slice after a handoff or 30 minutes without a heartbeat on active work. |
+| `./factory takeover demo-02 --abandoned` | Recover a paused ticket whose credential is lost. Needs 30 minutes without a heartbeat. Confirm first that nobody will resume it. |
 | `./factory release "Work postponed"` | Publish and return a ticket to selection. Its next claimant continues the saved branch history. Avoid release with an open PR. |
 
 The application or test harness must use the supplied port and provision its own isolated database with the supplied name. The CLI never creates or deletes databases. Port probes are advisory. If the OS denies probing, a warning indicates that only the registry reservation was checked.
 
-For stacked PRs, checkpoint the first slice, then use `git switch -c agent/demo-02-p2` in that worktree. Checkpoint each successive slice before starting the next. Recovery uses the last published slice. If a head drifts, preserve local commits, compare the stack against origin and reconcile with a human before retrying.
+For stacked PRs, checkpoint the first slice, then use `git switch -c agent/demo-02-p2` in that worktree. Checkpoint each successive slice before starting the next. To fix a lower slice in review, switch to its branch and checkpoint there, then return to the newest slice before `pause`, `handoff` or `release`. A slice that was merged (also squashed or rebased) may be deleted. Recovery uses the last published slice. If a head drifts, preserve local commits, compare the stack against origin and reconcile with a human before retrying.
 
-Stop the watcher before changing sessions. A stale heartbeat never frees a ticket automatically. Check clock skew and contact the previous owner before takeover. The old credential cannot publish through the CLI after transfer. Paused sessions require the original credential to resume and hand off. If the target branch already exists locally, preserve it and use a fresh clone. Commit and checkpoint before changing machines. Unpublished edits stay local.
+Stop the watcher before changing sessions. A stale heartbeat never frees a ticket automatically. Check clock skew and contact the previous owner before takeover. The old credential cannot publish through the CLI after transfer. Paused sessions require the original credential to resume and hand off, unless you recover them with `--abandoned`. `claim --next` skips a released ticket it cannot start here. If the target branch already exists locally, preserve it and use a fresh clone. Commit and checkpoint before changing machines. Unpublished edits stay local.
 
 ### How the registry works
 
-Each mutation compares the advertised registry tip with an explicit Git lease. A single atomic push publishes the new registry commit and any changed slice ref. Contention triggers bounded retries, including reselection for `--next`. A resolved ticket on master frees its reservations. Keep the registry branch separate from application history. Never merge, delete or rewrite it. The registry history contains owner labels, hostnames, session digests, notes and reservations. Keep sensitive data out of these fields.
+Each mutation compares the advertised registry tip with an explicit Git lease. A single atomic push publishes the new registry commit and any changed slice ref. Contention triggers bounded retries, including reselection for `--next`. A ticket marked `resolved` or `wontfix` on master frees its reservations. Pre-push hooks run when a slice is published, not on registry-only updates such as heartbeats. Keep the registry branch separate from application history. Never merge, delete or rewrite it. The registry history contains owner labels, hostnames, session digests, notes and reservations. Keep sensitive data out of these fields.
 
 Coordination is cooperative. Raw Git can bypass it. Limit remote write access to trusted users and protect master. A network failure after a push can leave the outcome uncertain. Check status and inspect the preserved worktree before retrying. Reconcile unexpected remote changes manually. The CLI refuses divergent history. While offline, stop coordinated work until origin can confirm ownership.
 

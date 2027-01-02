@@ -9,7 +9,7 @@ const net = require('node:net')
 const usage = `Usage: ./factory <command> [--json]
   doctor | doctor --coordination [--json] | replay MANIFEST [--live]
   status | status --live | status --json
-  claim --next [EFFORT] | claim EFFORT-NN | takeover EFFORT-NN
+  claim --next [EFFORT] | claim EFFORT-NN | takeover EFFORT-NN [--abandoned]
   heartbeat | heartbeat --watch | resume | checkpoint [note] | pause [note] | handoff [note] | release [note]
   run -- COMMAND [args...]
 Set FACTORY_SESSION to a fresh UUID per IDE session and FACTORY_AGENT_NAME to its name.
@@ -19,12 +19,17 @@ const [cmd, ...args] = process.argv.slice(2)
 const json = cmd !== 'run' && args.at(-1) === '--json'
 if (json) args.pop()
 const registry = 'factory-sessions'
-const idPattern = /^([a-zA-Z0-9][a-zA-Z0-9_-]*)-(\d{2,})$/
+// The ID is part of a branch name, where Git forbids "..".
+const idPattern = /^(?!.*\.\.)([a-zA-Z0-9][a-zA-Z0-9_.-]*)-(\d{2,})$/
 const { advertisement, parseWorktrees, registryClaims, overlaps, validPath, validResource } = require('./status.cjs')
 const digest = (s) => createHash('sha256').update(s).digest('hex')
 const stale = (r) => Date.now() - r.heartbeat >= 30 * 60 * 1000
 const fail = (message) => {
   throw new Error(message)
+}
+// Ends heartbeat --watch too: retrying cannot bring ownership back.
+const lostOwnership = (message) => {
+  throw Object.assign(new Error(message), { ownership: true })
 }
 const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
 const token = process.env.FACTORY_SESSION
@@ -47,7 +52,10 @@ function git(args, cwd = process.cwd(), input, raw = false) {
       : /resolve|network|connection|timed out/i.test(p.stderr) ? 'network'
       : /rejected|stale info/i.test(p.stderr) ? 'ref rejected' : 'check repository and configuration'
     const operation = args[0] + (args.includes('origin') ? ' origin' : '')
-    fail('git ' + operation + ' failed (exit ' + p.status + ', ' + category + ')' + (args.includes('--atomic') ? ' (check atomic push support and permissions)' : ''))
+    // A hook or server rule explains itself on stderr. Auth and network errors can carry URLs.
+    const detail = ['authentication', 'network'].includes(category) ? '' : p.stderr
+      .replace(/[a-z][\w+.-]*:\/\/\S+|\S+@[\w.-]+:\S*/gi, '<url>').trim().split('\n').slice(-5).join('\n')
+    fail('git ' + operation + ' failed (exit ' + p.status + ', ' + category + ')' + (args.includes('--atomic') ? ' (check atomic push support and permissions)' : '') + (detail && '\n' + detail))
   }
   return raw ? p.stdout : p.stdout.replace(/\n$/, '')
 }
@@ -73,30 +81,46 @@ function readClaims(sha) {
   if (!claims) fail('Invalid registry format')
   return Object.fromEntries(claims)
 }
+// Fields sit above the title, or directly below it when none of them is above.
+function metadata(body) {
+  const all = lines(body)
+  const title = all.findIndex((l) => l.startsWith('#'))
+  if (title < 0) return all
+  const above = all.slice(0, title)
+  if (above.some((l) => l.startsWith('Status:')) || !/^# /.test(all[title])) return above
+  const below = all.slice(title + 1)
+  const end = below.findIndex((l) => l.trim() && !/^[A-Z][\w -]*:/.test(l))
+  return above.concat(end < 0 ? below : below.slice(0, end))
+}
+// A bad ticket is marked invalid. It must not stop work on the others.
 function tickets(master) {
   const result = new Map()
   for (const file of g('ls-tree', '-rz', '--name-only', master, '--', '.scratch').split('\0')) {
-    const match = file.match(/^\.scratch\/([\w-]+)\/issues\/(\d{2,})-[^/]+\.md$/)
+    const match = file.match(/^\.scratch\/([^/]+)\/issues\/(\d{2,})-[^/]+\.md$/)
     if (!match) continue
     const [, effort, number] = match,
       id = effort + '-' + number
-    if (!idPattern.test(id) || result.has(id)) fail('Invalid or duplicate ticket ' + id)
+    if (result.has(id)) {
+      Object.assign(result.get(id), { status: '', invalid: 'Duplicate ticket ' + id })
+      continue
+    }
     const body = g('show', master + ':' + file).replace(/\r\n/g, '\n')
-    const header = body.split(/^#/m)[0]
+    const header = metadata(body)
+    let invalid = idPattern.test(id) ? '' : 'Invalid effort name ' + effort
     function field(key) {
-      const values = lines(header).filter((s) => s.startsWith(key + ':'))
-      if (values.length > 1) fail('Duplicate ' + key + ' in ' + file)
+      const values = header.filter((s) => s.startsWith(key + ':'))
+      if (values.length > 1) invalid ||= 'Duplicate ' + key + ' in ' + file
       return values.length ? values[0].slice(key.length + 1).trim() : ''
     }
     function list(key, check) {
       const value = field(key)
       if (!value) return []
       const items = value.split(',').map((s) => s.trim())
-      if (!items.every(check)) fail('Invalid ' + key + ' in ' + file)
-      return items
+      if (!items.every(check)) invalid ||= 'Invalid ' + key + ' in ' + file
+      return items.filter(check)
     }
     const criteria = body.split(/^## Acceptance criteria[ \t]*$/m)[1]?.split(/^## /m)[0]
-    result.set(id, {
+    const ticket = {
       id,
       effort,
       number,
@@ -106,10 +130,12 @@ function tickets(master) {
       paths: list('Paths', validPath),
       resources: list('Resources', validResource),
       deps: list('Blocked by', (s) => /^\d{2,}$/.test(s)).map((n) => effort + '-' + n),
-    })
+    }
+    result.set(id, { ...ticket, invalid })
   }
   return result
 }
+const closed = (t) => ['resolved', 'wontfix'].includes(t?.status)
 const branch = (id, n) => 'agent/' + id + (n > 1 ? '-p' + n : '')
 function snapshot() {
   const refs = remoteRefs(),
@@ -120,7 +146,7 @@ function snapshot() {
     all = tickets(base)
   const busy = new Map()
   for (const [id, r] of Object.entries(claims)) {
-    if (all.get(id)?.status === 'resolved') {
+    if (closed(all.get(id))) {
       delete claims[id]
       continue
     }
@@ -129,7 +155,7 @@ function snapshot() {
   for (const name of refs.keys()) {
     if (!name.startsWith('agent/')) continue
     const id = name.slice(6).replace(/-p\d+$/, '')
-    if (!claims[id] && all.has(id) && all.get(id).status !== 'resolved') busy.set(id, all.get(id))
+    if (!claims[id] && all.has(id) && !closed(all.get(id))) busy.set(id, all.get(id))
   }
   for (const id of busy.keys()) {
     if (!all.has(id)) all.set(id, { id, effort: idPattern.exec(id)[1], number: idPattern.exec(id)[2] })
@@ -147,7 +173,13 @@ function snapshot() {
     }
     if (busy.has(t.id))
       return { state: r ? (stale(r) && r.state === 'active' ? 'stale' : r.state) : 'unmanaged' }
-    if (t.status !== 'ready-for-agent' || !t.ready) return { state: 'ineligible' }
+    if (t.invalid) return { state: 'invalid', reason: t.invalid }
+    // Merging an early slice puts "claimed" on master. A release reopens the rest.
+    if (!(r?.state === 'released' && t.status === 'claimed')) {
+      if (t.status !== 'ready-for-agent')
+        return { state: 'ineligible', reason: t.status ? 'Status: ' + t.status : 'no Status line' }
+      if (!t.ready) return { state: 'ineligible', reason: 'no open acceptance criteria' }
+    }
     const deps = t.deps.filter((id) => all.get(id)?.status !== 'resolved')
     if (deps.length) return { state: 'blocked', reason: deps.join(',') }
     const conflict = [...busy].find(([, other]) =>
@@ -184,6 +216,8 @@ function publish(s, id, update) {
     g(
       'push',
       '--atomic',
+      // Pre-push hooks check code. A registry-only push carries none.
+      ...(update ? [] : ['--no-verify']),
       ...leases,
       'origin',
       ...changes.map(([name, sha]) => sha + ':refs/heads/' + name)
@@ -252,6 +286,28 @@ function report(value) {
       )
   }
 }
+// True when master holds this commit's work: merged, squashed or rebased.
+// Any doubt, including a failed lookup, counts as not merged.
+function merged(base, sha) {
+  const applied = (tip) => {
+    const marks = lines(g('cherry', base, tip))
+    return marks.length > 0 && marks.every((m) => m.startsWith('-'))
+  }
+  try {
+    if (spawnSync('git', ['cat-file', '-e', sha + '^{commit}'], { env: gitEnv }).status !== 0)
+      fetchObjects(sha)
+    const fork = g('merge-base', base, sha)
+    if (fork === sha) return true
+    const squashed = g('commit-tree', sha + '^{tree}', '-p', fork, '-m', 'squashed')
+    return (
+      applied(squashed) ||
+      applied(sha) ||
+      g('merge-tree', '--write-tree', base, sha) === g('rev-parse', base + '^{tree}')
+    )
+  } catch {
+    return false
+  }
+}
 function assertStack(s, id, r) {
   const expected = new Set(r.heads.map((_, i) => branch(id, i + 1)))
   for (const name of s.refs.keys()) {
@@ -261,46 +317,59 @@ function assertStack(s, id, r) {
   for (const [i, sha] of r.heads.entries()) {
     const name = branch(id, i + 1),
       actual = s.refs.get(name)
-    // Lower slices can disappear after a human merges them.
-    if (!actual && i < r.heads.length - 1) {
-      try {
-        g('merge-base', '--is-ancestor', sha, s.base)
-        continue
-      } catch {
-        fail('Remote drift: missing slice without verified merge ' + name)
-      }
-    }
+    // Slices disappear when a human merges them, the newest one included.
+    if (!actual && merged(s.base, sha)) continue
     if (actual !== sha) fail('Remote drift on ' + name + '. Reconcile the branch before continuing.')
   }
 }
 async function acquire(s, session) {
   const next = cmd === 'claim' && args[0] === '--next'
-  if (args.length !== 1 && !(next && args.length === 2)) fail(usage)
+  const abandoned = cmd === 'takeover' && args[1] === '--abandoned'
+  if (args.length !== 1 && !((next || abandoned) && args.length === 2)) fail(usage)
   const held = Object.entries(s.claims).find(
     ([, r]) => r.session === session && ['active', 'paused'].includes(r.state)
   )
   if (held) fail('Session already owns ' + held[0] + '. Continue in its existing worktree.')
-  const row = next
-    ? s.rows.find((r) => (!args[1] || s.all.get(r.id).effort === args[1]) && r.state === 'available')
-    : s.rows.find((r) => r.id === args[0])
-  if (!row)
-    fail(next ? 'No available ticket in ' + (args[1] || 'origin/master') : 'Unknown ticket ' + args[0])
+  function assertStartable(id) {
+    const old = s.claims[id]
+    if (old?.session === session) fail('Use a fresh session for transfer')
+    if (old) assertStack(s, id, old)
+    const name = branch(id, old?.heads.length || 1)
+    if (g('branch', '--list', name))
+      fail('Local branch ' + name + ' exists. Preserve it and use a fresh clone.')
+  }
+  let row
+  if (next) {
+    const skipped = []
+    for (const r of s.rows) {
+      if (r.state !== 'available' || (args[1] && s.all.get(r.id).effort !== args[1])) continue
+      try {
+        assertStartable(r.id)
+        row = r
+        break
+      } catch (error) {
+        skipped.push('\nSkipped ' + r.id + ': ' + error.message)
+      }
+    }
+    if (!row) fail('No available ticket in ' + (args[1] || 'origin/master') + skipped.join(''))
+  } else {
+    row = s.rows.find((r) => r.id === args[0])
+    if (!row) fail('Unknown ticket ' + args[0])
+  }
   const { id } = row,
     t = s.all.get(id),
     old = s.claims[id]
   if (!t.file) fail('Ticket missing on master')
   if (cmd === 'takeover') {
-    if (!old || !(old.state === 'handoff' || row.state === 'stale'))
+    const lost = old?.state === 'paused' && stale(old)
+    if (lost && !abandoned)
+      fail(id + ' is paused. If a human confirms its session is lost, add --abandoned.')
+    if (!old || !(old.state === 'handoff' || row.state === 'stale' || lost))
       fail('Requires handoff or stale active session')
   } else if (row.state !== 'available') fail(id + ' ' + row.state + ' ' + (row.reason || ''))
-  if (old) {
-    if (old.session === session) fail('Use a fresh session for transfer')
-    assertStack(s, id, old)
-    fetchObjects(old.heads.at(-1))
-  }
+  if (!next) assertStartable(id)
+  if (old) fetchObjects(old.heads.at(-1))
   const name = branch(id, old?.heads.length || 1)
-  if (g('branch', '--list', name))
-    fail('Local branch ' + name + ' exists. Preserve it and use a fresh clone.')
   const port = await freePort(s.claims)
   const root = g('rev-parse', '--show-toplevel')
   const w = path.join(
@@ -309,6 +378,8 @@ async function acquire(s, session) {
   )
   const wg = (...params) => git(params, w)
   gitEnv.FACTORY_AGENT = '1'
+  // Metrics and reviews diff against origin/master, so match the base used here.
+  g('update-ref', 'refs/remotes/origin/master', s.base)
   g('worktree', 'add', '--detach', w, old?.heads.at(-1) || s.base)
   try {
     if (!old) {
@@ -354,18 +425,19 @@ function operate(s, session) {
     n = Number(slice || 1),
     r = s.claims[id]
   if (!r || r.session !== session || !['active', 'paused'].includes(r.state))
-    fail('Not the current owner of ' + id)
-  if (r.state === 'paused' && cmd !== 'resume') fail('Session paused. Use resume.')
+    lostOwnership('Not the current owner of ' + id)
+  if (r.state === 'paused' && cmd !== 'resume') lostOwnership('Session paused. Use resume.')
   assertStack(s, id, r)
-  if (name !== branch(id, n) || n < r.heads.length || n > r.heads.length + 1)
-    fail('Expected current or next slice')
+  if (name !== branch(id, n) || n > r.heads.length + 1) fail('Expected a published or next slice')
   if (cmd === 'run') {
-    const tmp = path.join(g('rev-parse', '--absolute-git-dir'), 'factory-tmp')
-    fs.mkdirSync(tmp, { recursive: true, mode: 0o700 })
+    // Outside .git, and short enough for the sockets that tools create in it.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'f-'))
+    const tmp = path.join(root, 'factory-tmp')
+    fs.mkdirSync(tmp, { mode: 0o700 })
     const result = spawnSync(args[1], args.slice(2), {
       stdio: 'inherit',
       env: {
-        ...gitEnv,
+        ...process.env,
         PORT: String(r.port),
         FACTORY_TEST_DB: r.database,
         TMPDIR: tmp,
@@ -373,6 +445,7 @@ function operate(s, session) {
         TEMP: tmp,
       },
     })
+    fs.rmSync(root, { recursive: true, force: true })
     if (result.error) throw result.error
     process.exitCode = result.status ?? 1
     return true
@@ -381,19 +454,24 @@ function operate(s, session) {
   if (['heartbeat', 'resume'].includes(cmd)) {
     r.state = 'active'
   } else {
+    if (cmd !== 'checkpoint' && n < r.heads.length)
+      fail('Switch to ' + branch(id, r.heads.length) + ', the newest slice, before ' + cmd)
     if (g('status', '--porcelain')) fail('Commit local changes before ' + cmd)
     const head = g('rev-parse', 'HEAD')
     if (n > r.heads.length && s.refs.has(name)) fail('Existing remote slice ' + name)
-    const previous = r.heads.at(-1)
+    const previous = r.heads[n - 1] || r.heads.at(-1)
     if (g('merge-base', previous, head) !== previous) fail('Checkpoint must descend from published work')
-    if (s.refs.get(name) !== head) update = [name, head]
+    if (n <= r.heads.length && !s.refs.has(name)) {
+      // Merged and deleted. Pushing would bring the branch back.
+      if (head !== previous) fail(name + ' is already merged. Commit on the next slice instead.')
+    } else if (s.refs.get(name) !== head) update = [name, head]
     r.heads[n - 1] = head
     r.state = { pause: 'paused', release: 'released', handoff: 'handoff', checkpoint: 'active' }[cmd]
     if (args.length) r.note = args[0]
   }
   r.heartbeat = Date.now()
   if (!publish(s, id, update)) return false
-  report({ id, ...r, branch: name, head: r.heads.at(-1) })
+  report({ id, ...r, branch: name, head: r.heads[n - 1] || r.heads.at(-1) })
   return true
 }
 
@@ -421,8 +499,10 @@ async function main() {
   if (cmd === 'status' && !(json ? !args.length : args.length === 1 && args[0] === '--live')) fail(usage)
   if (cmd === 'doctor' && !(json && !args.length || args.length === 1 && args[0] === '--coordination')) fail(usage)
   if (cmd === 'claim' && args[0] === '--next') {
-    if (args.length > 2 || (args.length === 2 && !/^[a-zA-Z0-9][\w-]*$/.test(args[1]))) fail(usage)
-  } else if (['claim', 'takeover'].includes(cmd) && (args.length !== 1 || !idPattern.test(args[0]))) fail(usage)
+    if (args.length > 2 || (args.length === 2 && !/^[a-zA-Z0-9][\w.-]*$/.test(args[1]))) fail(usage)
+  } else if (cmd === 'claim' && (args.length !== 1 || !idPattern.test(args[0]))) fail(usage)
+  if (cmd === 'takeover' && (!idPattern.test(args[0] || '') ||
+      !(args.length === 1 || args.length === 2 && args[1] === '--abandoned'))) fail(usage)
   if (cmd === 'run' && (args[0] !== '--' || !args[1])) fail(usage)
   if (cmd === 'resume' && args.length) fail(usage)
   if (cmd === 'heartbeat' && args.length && (args.length !== 1 || args[0] !== '--watch')) fail(usage)
@@ -443,7 +523,8 @@ async function main() {
     g('var', 'GIT_COMMITTER_IDENT')
     g('var', 'GIT_AUTHOR_IDENT')
     const trees = parseWorktrees(g('worktree', 'list', '--porcelain', '-z'))
-    if (!trees || !trees.size) fail('Check Git worktree registration')
+    // Detached checkouts have no branch entry, so an empty map is healthy.
+    if (!trees) fail('Check Git worktree registration')
     g('push', '--atomic', '--dry-run', 'origin', (s.rev || s.base) + ':refs/heads/' + registry)
     fs.accessSync(g('rev-parse', '--git-common-dir'), fs.constants.W_OK)
     for (const [id, r] of Object.entries(s.claims)) assertStack(s, id, r)
@@ -455,16 +536,26 @@ async function main() {
     const s = snapshot()
     const done = ['claim', 'takeover'].includes(cmd) ? await acquire(s, session) : operate(s, session)
     if (done) {
-      if (cmd === 'heartbeat' && args[0] === '--watch') setTimeout(start, 5 * 60 * 1000)
+      if (cmd === 'heartbeat' && args[0] === '--watch') {
+        watching = true
+        setTimeout(start, 5 * 60 * 1000)
+      }
       return
     }
     await new Promise((resolve) => setTimeout(resolve, 30 + Math.random() * 100))
   }
   fail('Registry busy. Retry after checking status.')
 }
+const home = process.cwd()
+let watching = false
 function start() {
   main().catch((e) => {
     console.error('factory: ' + e.message)
+    // One failed refresh, such as a network drop or a rebase, must not end the watch.
+    if (watching && !e.ownership && fs.existsSync(home)) {
+      console.error('factory: heartbeat will retry in one minute')
+      return setTimeout(start, 60 * 1000)
+    }
     process.exitCode = 1
   })
 }

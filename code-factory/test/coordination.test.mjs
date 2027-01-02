@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -288,6 +288,256 @@ test('shared status preserves timestamps and ordering across locales', async t =
   assert.equal(shared[0].heartbeat, 1)
   git(b, 'switch', 'master')
   assert.equal((await second(['takeover', 'Zdemo-02'])).id, 'Zdemo-02')
+})
+
+// --- Regression tests for review findings ---
+
+const ready = '\n## Acceptance criteria\n- [ ] test\n'
+function addTicket(a, effort, file, body) {
+  const dir = join(a, '.scratch', effort, 'issues')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, file), body)
+}
+function pushMaster(a, message = 'update') {
+  git(a, 'add', '.')
+  git(a, 'commit', '-m', message)
+  git(a, 'push', 'origin', 'HEAD:master')
+}
+function commitFile(cwd, file, text = file) {
+  writeFileSync(join(cwd, file), text)
+  git(cwd, 'add', '.')
+  git(cwd, 'commit', '-m', file)
+  return git(cwd, 'rev-parse', 'HEAD')
+}
+function editRegistry(origin, change) {
+  const dir = mkdtempSync(join(origin, '..', 'admin'))
+  git(dir, 'clone', '-b', 'factory-sessions', origin, '.')
+  const state = JSON.parse(git(dir, 'show', 'HEAD:claims.json'))
+  change(state.claims)
+  writeFileSync(join(dir, 'claims.json'), JSON.stringify(state))
+  git(dir, 'commit', '-am', 'edit registry')
+  git(dir, 'push', 'origin', 'factory-sessions')
+}
+
+test('runs in a project whose package.json is an ES module', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-esm-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  cpSync(resolve('code-factory'), join(dir, 'code-factory'), { recursive: true })
+  cpSync(resolve('factory'), join(dir, 'factory'))
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  assert.match(execFileSync(join(dir, 'factory'), ['--help'], { encoding: 'utf8' }), /claim/)
+})
+
+test('a malformed ticket stops only itself', async (t) => {
+  const { a, first } = fixture(t)
+  const { worktree: w } = await first(next)
+  addTicket(a, 'bad', '01-a.md', 'Status: ready-for-agent\nBlocked by: none\n\n# T\n' + ready)
+  addTicket(a, 'bad', '02-b.md', 'Status: ready-for-agent\nPaths: app/[slug]/page.tsx\n\n# T\n' + ready)
+  addTicket(a, 'bad', '03-c.md', 'Status: resolved\nBlocked by: none\n\n# T\n')
+  addTicket(a, 'bad', '04-d.md', 'Status: ready-for-agent\n\n# T\n' + ready)
+  addTicket(a, 'bad', '04-e.md', 'Status: resolved\n\n# T\n')
+  pushMaster(a)
+  await first(['checkpoint', 'still works'], w)
+  const rows = (await first(['status'])).filter((r) => r.id.startsWith('bad'))
+  assert.deepEqual(rows.map((r) => r.state), ['invalid', 'invalid', 'resolved', 'invalid'])
+  assert.match(rows[0].reason, /Invalid Blocked by/)
+  assert.match(rows[3].reason, /Duplicate ticket/)
+})
+
+test('claim --next skips a released ticket it cannot start', async (t) => {
+  const { a, first, session } = fixture(t)
+  addTicket(a, 'solo', '01-a.md', 'Status: ready-for-agent\n\n# T\n' + ready)
+  pushMaster(a)
+  const solo = ['claim', '--next', 'solo']
+  await first(['release'], (await first(solo)).worktree)
+  await first(['release'], (await first(next)).worktree)
+  await assert.rejects(session(a, 'Other')(solo), /Skipped solo-01: Local branch/)
+  // demo-02 is released, so it no longer conflicts with demo-03.
+  assert.equal((await first(next)).id, 'demo-03')
+})
+
+for (const how of ['merge', 'squash'])
+  test('slice 2 continues after slice 1 is merged and deleted: ' + how, async (t) => {
+    const { a, first, origin } = fixture(t)
+    const { worktree: w } = await first(next)
+    commitFile(w, 'one.txt')
+    await first(['checkpoint'], w)
+    git(a, 'fetch', 'origin')
+    if (how === 'merge') git(a, 'merge', '--no-ff', '--no-edit', 'origin/agent/demo-02')
+    else {
+      git(a, 'merge', '--squash', 'origin/agent/demo-02')
+      git(a, 'commit', '-m', 'squashed')
+    }
+    commitFile(a, 'later.txt')
+    git(a, 'push', 'origin', 'HEAD:master', ':refs/heads/agent/demo-02')
+    await first(['checkpoint', 'no new work'], w)
+    assert.doesNotMatch(git(origin, 'branch'), /demo-02/)
+    git(w, 'switch', '-c', 'agent/demo-02-p2')
+    const two = commitFile(w, 'two.txt')
+    await first(['heartbeat'], w)
+    await first(['checkpoint'], w)
+    assert.equal(git(origin, 'rev-parse', 'agent/demo-02-p2'), two)
+  })
+
+test('a deleted slice that was not merged is still drift', async (t) => {
+  const { a, first } = fixture(t)
+  const { worktree: w } = await first(next)
+  git(a, 'push', 'origin', ':refs/heads/agent/demo-02')
+  await assert.rejects(first(['heartbeat'], w), /Remote drift/)
+})
+
+test('a paused ticket is recovered only when stale and confirmed abandoned', async (t) => {
+  const { a, first, second, origin } = fixture(t)
+  const { worktree: w } = await first(next)
+  await first(['pause'], w)
+  const take = ['takeover', 'demo-02', '--abandoned']
+  await assert.rejects(second(take), /stale/)
+  editRegistry(origin, (claims) => (claims['demo-02'].heartbeat = Date.now() - 86400000))
+  await assert.rejects(second(take.slice(0, 2)), /--abandoned/)
+  assert.equal((await second(take)).state, 'active')
+  await assert.rejects(first(['resume'], w), /owner/)
+  writeFileSync(join(a, '.scratch/demo/issues/02-task.md'), 'Status: wontfix\n\n# T\n')
+  pushMaster(a)
+  const rows = await first(['status'])
+  assert.equal(rows[1].state, 'ineligible')
+  assert.equal(rows[2].state, 'available')
+})
+
+test('a ticket released after slice 1 merged can be claimed again', async (t) => {
+  const { a, first, second } = fixture(t)
+  const { worktree: w } = await first(next)
+  git(a, 'fetch', 'origin')
+  git(a, 'merge', '--no-edit', 'origin/agent/demo-02')
+  git(a, 'push', 'origin', 'HEAD:master')
+  git(w, 'switch', '-c', 'agent/demo-02-p2')
+  const two = commitFile(w, 'two.txt')
+  await first(['release'], w)
+  const r = await second(['claim', 'demo-02'])
+  assert.equal(r.head, two)
+  assert.equal(r.branch, 'agent/demo-02-p2')
+})
+
+test('a lower slice takes review fixes after the next slice exists', async (t) => {
+  const { first, origin } = fixture(t)
+  const { worktree: w } = await first(next)
+  git(w, 'switch', '-c', 'agent/demo-02-p2')
+  const two = commitFile(w, 'two.txt')
+  await first(['checkpoint'], w)
+  git(w, 'switch', 'agent/demo-02')
+  const fix = commitFile(w, 'fix.txt')
+  assert.equal((await first(['checkpoint'], w)).head, fix)
+  assert.equal(git(origin, 'rev-parse', 'agent/demo-02'), fix)
+  assert.equal(git(origin, 'rev-parse', 'agent/demo-02-p2'), two)
+  await assert.rejects(first(['handoff'], w), /newest slice/)
+  git(w, 'switch', 'agent/demo-02-p2')
+  await first(['handoff'], w)
+})
+
+test('a claim brings origin/master up to date', async (t) => {
+  const { a, second, origin } = fixture(t)
+  commitFile(a, 'other.txt')
+  git(a, 'push', 'origin', 'HEAD:master')
+  const { worktree: w } = await second(next)
+  assert.equal(git(w, 'rev-parse', 'origin/master'), git(origin, 'rev-parse', 'master'))
+  assert.equal(git(w, 'rev-list', '--count', 'origin/master..HEAD'), '1')
+})
+
+test('pre-push hooks run for code, not for registry updates', async (t) => {
+  const { a, first } = fixture(t)
+  const { worktree: w } = await first(next)
+  writeFileSync(join(a, '.git/hooks/pre-push'), '#!/bin/sh\necho tests are red >&2\nexit 1\n', {
+    mode: 0o755,
+  })
+  await first(['heartbeat'], w)
+  commitFile(w, 'one.txt')
+  await assert.rejects(first(['checkpoint'], w), /tests are red/)
+  git(w, 'reset', '--hard', 'HEAD~1')
+  await first(['pause'], w)
+})
+
+test('run gives the child a short temp directory outside .git and the real locale', async (t) => {
+  const { a } = fixture(t)
+  const full = { ...env, FACTORY_SESSION: randomUUID(), FACTORY_AGENT_NAME: 'x', LC_ALL: 'en_US.UTF-8' }
+  const call = (args, cwd) => execFileSync(cli, args, { cwd, env: full, encoding: 'utf8' })
+  const { worktree: w } = JSON.parse(call([...next, '--json'], a))
+  const script = 'console.log(JSON.stringify([process.env.TMPDIR, process.env.LC_ALL]))'
+  const [tmp, locale] = JSON.parse(call(['run', '--', process.execPath, '-e', script], w))
+  assert.doesNotMatch(tmp, /\.git/)
+  assert.ok(tmp.length <= join(tmpdir(), 'f-123456', 'factory-tmp').length)
+  assert.equal(existsSync(tmp), false)
+  assert.equal(locale, 'en_US.UTF-8')
+})
+
+test('reads fields below the title, non-ASCII names and dotted efforts', async (t) => {
+  const { a, first } = fixture(t)
+  addTicket(a, 'title', '01-a.md', '# T\n\nStatus: ready-for-agent\nType: task\n\nProse.\nPaths: a b\n' + ready)
+  addTicket(a, 'title', '02-b.md', '# T\n\nStatus: resolved\n')
+  addTicket(a, 'title', '03-c.md', 'Status: ready-for-agent\nBlocked by: 02\n\n# T\n\nPaths: in prose\n' + ready)
+  addTicket(a, 'title', '04-d.md', '# T\n' + ready)
+  addTicket(a, 'uni', '01-café.md', 'Status: ready-for-agent\n\n# T\n' + ready)
+  addTicket(a, 'v1.2', '01-a.md', 'Status: ready-for-agent\n\n# T\n' + ready)
+  pushMaster(a)
+  const rows = Object.fromEntries((await first(['status'])).map((r) => [r.id, r]))
+  for (const id of ['title-01', 'title-03', 'uni-01', 'v1.2-01']) assert.equal(rows[id]?.state, 'available', id)
+  assert.equal(rows['title-02'].state, 'resolved')
+  assert.match(rows['title-04'].reason, /no Status/)
+  const r = await first(['claim', '--next', 'v1.2'])
+  await first(['release'], r.worktree)
+  assert.equal((await first(['claim', '--next', 'uni'])).id, 'uni-01')
+})
+
+test('the heartbeat watcher survives a failed refresh and stops on lost ownership', async (t) => {
+  const { a, origin } = fixture(t)
+  const full = { ...env, FACTORY_SESSION: randomUUID(), FACTORY_AGENT_NAME: 'x' }
+  const claim = execFileSync(cli, [...next, '--json'], { cwd: a, env: full, encoding: 'utf8' })
+  const { worktree: w } = JSON.parse(claim)
+  // Shorten only the minute-long waits between refreshes.
+  const shim = join(origin, '..', 'fast.cjs')
+  writeFileSync(
+    shim,
+    'const wait = setTimeout\nglobalThis.setTimeout = (f, ms) => wait(f, ms >= 60000 ? 300 : ms)\n'
+  )
+  const child = spawn(process.execPath, ['-r', shim, join(w, 'code-factory/coordination.cjs'), 'heartbeat', '--watch'], { cwd: w, env: full })
+  t.after(() => child.kill())
+  let log = ''
+  child.stdout.on('data', (d) => (log += 'B'))
+  child.stderr.on('data', (d) => (log += d))
+  const exited = new Promise((done) => child.on('exit', done))
+  const until = async (test) => {
+    for (let i = 0; i < 200 && !test(); i++) await new Promise((done) => setTimeout(done, 50))
+    assert.ok(test(), log)
+  }
+  await until(() => log.includes('B'))
+  git(w, 'remote', 'set-url', 'origin', join(a, 'missing'))
+  await until(() => log.includes('will retry'))
+  git(w, 'remote', 'set-url', 'origin', origin)
+  log = ''
+  await until(() => log.includes('B'))
+  editRegistry(origin, (claims) => (claims['demo-02'].session = '0'.repeat(64)))
+  assert.equal(await exited, 1)
+  assert.match(log, /Not the current owner/)
+})
+
+test('bare status never calls a claimed ticket ready when the registry is unreadable', async t => {
+  const { b, first } = fixture(t)
+  await first(next)
+  // b has not fetched the registry commit, as any clone other than the publisher.
+  assert.match(invoke(b, 'status'), /^demo-02 claimed .*ownership unknown/m)
+})
+
+test('the launcher works when run through sh', t => {
+  const { a } = fixture(t)
+  copyFileSync(resolve('code-factory/replay.cjs'), join(a, 'code-factory/replay.cjs'))
+  const sh = (...args) => execFileSync('sh', ['factory', ...args], { cwd: a, env, encoding: 'utf8', stdio: 'pipe' })
+  assert.match(sh('help'), /claim --next/)
+  assert.match(sh('status'), /demo-02 /)
+  assert.throws(() => sh('replay'), error => !/Cannot find module/.test(error.stderr))
+})
+
+test('coordination doctor accepts a detached checkout', async t => {
+  const { a, first } = fixture(t)
+  git(a, 'switch', '--detach')
+  assert.equal((await first(['doctor'])).ok, true)
 })
 
 test('race', async (t) => {

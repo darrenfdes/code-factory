@@ -214,7 +214,7 @@ function registryClaims(state) {
     return null
   for (const [id, r] of Object.entries(state.claims)) {
     if (
-      !/^[a-zA-Z0-9][a-zA-Z0-9_-]*-\d{2,}$/.test(id) ||
+      !/^(?!.*\.\.)[a-zA-Z0-9][a-zA-Z0-9_.-]*-\d{2,}$/.test(id) ||
       !r ||
       !['active', 'paused', 'handoff', 'released'].includes(r.state) ||
       !Number.isSafeInteger(r.heartbeat) ||
@@ -261,7 +261,7 @@ function queue() {
   }
   const candidates = new Set(claims?.keys())
   for (const name of refs?.keys() || []) {
-    const id = name.match(/^agent\/([a-zA-Z0-9][a-zA-Z0-9_-]*-\d{2,})(?:-p\d+)?$/)?.[1]
+    const id = name.match(/^agent\/([a-zA-Z0-9][a-zA-Z0-9_.-]*-\d{2,})(?:-p\d+)?$/)?.[1]
     if (id) candidates.add(id)
   }
   for (const id of candidates) {
@@ -281,7 +281,7 @@ function queue() {
     }
     const names = branches(refs, row.id)
     const claim = claims?.get(row.id)
-    row.state = classify(row, claim ? claim.state !== 'released' : claims && names.length)
+    row.state = classify(row, claim ? claim.state !== 'released' : names.length && (claims || row.file))
     row.busy = row.status !== 'resolved' && (row.state.startsWith('claimed') || row.state === 'waiting for human')
     row.notes = []
     if (!row.file) row.notes.push('ticket unknown')

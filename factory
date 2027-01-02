@@ -2,7 +2,11 @@
 case "${1-}" in
     doctor|status|replay) unset FACTORY_SESSION ;;
 esac
-modules=${0%/*}/code-factory
+# $0 has no slash under `sh factory`. Builtins only: doctor may run on a bare PATH.
+case $0 in
+    */*) modules=${0%/*}/code-factory ;;
+    *) modules=code-factory ;;
+esac
 if [ "${1-}" = replay ]; then
     shift
     exec node "$modules/replay.cjs" "$@"
