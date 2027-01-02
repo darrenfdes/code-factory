@@ -49,7 +49,8 @@ function git(args, cwd = process.cwd(), input, raw = false) {
     killSignal: 'SIGKILL',
     maxBuffer: 32 * 1024 * 1024,
   })
-  if (p.error?.code === 'ETIMEDOUT') fail('git ' + args[0] + ' timeout contacting repository')
+  if (p.error?.code === 'ETIMEDOUT')
+    fail('git ' + args[0] + (runsHooks(args) ? ' timeout: it or its hook ran over 30 minutes' : ' timeout contacting repository'))
   if (p.error) throw p.error
   if (p.status !== 0) {
     // Git prints this when a hook or the server refused a push, whatever words it used.
@@ -187,8 +188,34 @@ function snapshot() {
   return { refs, base, rev, claims, all, rows }
 }
 
+// Code already accepted by the pre-push hook, by branch, tree and parents.
+const checked = new Set()
+function hasPushHook() {
+  try {
+    fs.accessSync(g('rev-parse', '--git-path', 'hooks/pre-push'), fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+// The hook can take minutes and the registry moves meanwhile, so run it apart
+// from the leased write. False means: read the registry again, then publish.
+function checkCode(s, [name, sha]) {
+  const key = name + ' ' + g('show', '-s', '--format=%T %P', sha)
+  if (checked.has(key) || !hasPushHook()) return true
+  try {
+    g('push', '--dry-run', 'origin', sha + ':refs/heads/' + name)
+  } catch (error) {
+    if (remoteRefs().get(name) === s.refs.get(name)) throw error
+    return false // another session pushed this branch first
+  }
+  checked.add(key)
+  return false
+}
+
 // Even two heartbeats in the same millisecond need distinct commit IDs.
 function publish(s, id, update) {
+  if (update && !checkCode(s, update)) return false
   const blob = git(
     ['hash-object', '-w', '--stdin'],
     undefined,
@@ -211,8 +238,8 @@ function publish(s, id, update) {
     g(
       'push',
       '--atomic',
-      // Pre-push hooks check code. A registry-only push carries none.
-      ...(update ? [] : ['--no-verify']),
+      // checkCode ran the pre-push hook. A registry-only push carries no code.
+      '--no-verify',
       ...leases,
       'origin',
       ...changes.map(([name, sha]) => sha + ':refs/heads/' + name)

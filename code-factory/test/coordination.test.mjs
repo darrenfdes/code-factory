@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -604,6 +604,28 @@ test('a slow hook is not cut off, and diagnostics run none', async t => {
   assert.equal(JSON.parse(run(...next, '--json')).id, 'demo-02')
   writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
   assert.match(run('doctor', '--coordination'), /OK/)
+})
+
+test('a heartbeat during a slow hook does not run the hook again', async t => {
+  const { a, origin, first } = fixture(t)
+  const count = join(a, '..', 'runs')
+  // The hook moves the registry, as a watcher does while a test suite runs.
+  const git_ = `git -C "${origin}"`
+  writeFileSync(join(a, '.git/hooks/pre-push'), `#!/bin/sh
+echo run >> "${count}"
+unset GIT_DIR
+tip=$(${git_} rev-parse -q --verify refs/heads/factory-sessions) || exit 0
+${git_} update-ref refs/heads/factory-sessions $(${git_} commit-tree "$tip^{tree}" -p $tip -m beat)
+`, { mode: 0o755 })
+  await first(['release'], (await first(['claim', 'demo-06'])).worktree)
+  rmSync(count)
+  const { worktree: w } = await first(next)
+  assert.equal(readFileSync(count, 'utf8'), 'run\n')
+  rmSync(count)
+  const head = commitFile(w, 'one.txt')
+  await first(['checkpoint'], w)
+  assert.equal(git(origin, 'rev-parse', 'agent/demo-02'), head)
+  assert.equal(readFileSync(count, 'utf8'), 'run\n')
 })
 
 test('race', async (t) => {
